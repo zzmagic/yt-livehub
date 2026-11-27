@@ -30,6 +30,14 @@ type VideoFile struct {
 	ModTime   time.Time `json:"mod_time"`
 }
 
+// DiskUsage 描述目标 VPS 视频目录所在分区的磁盘总量、已用与可用空间。
+type DiskUsage struct {
+	TotalBytes  int64   `json:"total_bytes"`
+	UsedBytes   int64   `json:"used_bytes"`
+	AvailBytes  int64   `json:"avail_bytes"`
+	UsedPercent float64 `json:"used_percent"`
+}
+
 // TransferProgress 汇报实时上传/下载字节与速率进度。
 type TransferProgress struct {
 	TransferredBytes int64
@@ -72,35 +80,62 @@ func InferFilenameFromURL(rawURL string) string {
 	return clean
 }
 
-// ListVideos 列出目标 VPS 的 /opt/yt-livehub/videos/ 目录内容。
-func (p *Pool) ListVideos(ctx context.Context, node store.NodeSecrets) ([]VideoFile, error) {
+// ListVideos 列出目标 VPS 的 /opt/yt-livehub/videos/ 目录内容，并在同一次 SSH 调用中顺带获取所在分区磁盘空间。
+func (p *Pool) ListVideos(ctx context.Context, node store.NodeSecrets) ([]VideoFile, *DiskUsage, error) {
 	client, err := p.GetClient(ctx, node)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
-	// 确保目录存在，并用 POSIX/GNU 兼容格式输出：size \t epoch_mtime \t filename（忽略 .tmp 临时文件）。
-	cmd := fmt.Sprintf(`mkdir -p %s && for f in %s/*; do
+	// 确保目录存在，输出文件列表并附带一行 __DISK__ 分区空间统计（零额外 SSH 往返）。
+	cmd := fmt.Sprintf(`mkdir -p %s
+df -PB1 %s 2>/dev/null | awk 'NR==2 {printf "__DISK__\t%%s\t%%s\t%%s\n", $2, $3, $4}'
+for f in %s/*; do
   [ -f "$f" ] || continue
   base=$(basename "$f")
   case "$base" in *.tmp) continue;; esac
   sz=$(stat -c %%s "$f" 2>/dev/null || wc -c < "$f")
   mt=$(stat -c %%Y "$f" 2>/dev/null || echo 0)
   printf '%%s\t%%s\t%%s\n' "$sz" "$mt" "$base"
-done`, shellSingleQuote(RemoteVideosDir), RemoteVideosDir)
+done`, shellSingleQuote(RemoteVideosDir), shellSingleQuote(RemoteVideosDir), RemoteVideosDir)
 
 	stdout, stderr, err := RunCommand(ctx, client, cmd)
 	if err != nil {
-		return nil, fmt.Errorf("list remote videos failed: %w (%s)", err, strings.TrimSpace(stderr))
+		return nil, nil, fmt.Errorf("list remote videos failed: %w (%s)", err, strings.TrimSpace(stderr))
 	}
-	return parseVideoListOutput(stdout), nil
+	files, disk := parseVideoListAndDiskOutput(stdout)
+	return files, disk, nil
 }
 
 func parseVideoListOutput(stdout string) []VideoFile {
+	files, _ := parseVideoListAndDiskOutput(stdout)
+	return files
+}
+
+func parseVideoListAndDiskOutput(stdout string) ([]VideoFile, *DiskUsage) {
 	files := make([]VideoFile, 0)
+	var disk *DiskUsage
 	for _, line := range strings.Split(stdout, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "__DISK__\t") {
+			parts := strings.Split(line, "\t")
+			if len(parts) == 4 {
+				total, _ := strconv.ParseInt(strings.TrimSpace(parts[1]), 10, 64)
+				used, _ := strconv.ParseInt(strings.TrimSpace(parts[2]), 10, 64)
+				avail, _ := strconv.ParseInt(strings.TrimSpace(parts[3]), 10, 64)
+				if total > 0 {
+					pct := float64(used) * 100.0 / float64(total)
+					disk = &DiskUsage{
+						TotalBytes:  total,
+						UsedBytes:   used,
+						AvailBytes:  avail,
+						UsedPercent: float64(int(pct*10+0.5)) / 10.0,
+					}
+				}
+			}
 			continue
 		}
 		parts := strings.SplitN(line, "\t", 3)
@@ -123,7 +158,7 @@ func parseVideoListOutput(stdout string) []VideoFile {
 	sort.Slice(files, func(i, j int) bool {
 		return files[i].ModTime.After(files[j].ModTime)
 	})
-	return files
+	return files, disk
 }
 
 // DeleteVideo 删除目标 VPS 视频素材目录中的指定文件。

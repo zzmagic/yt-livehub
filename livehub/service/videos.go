@@ -33,14 +33,15 @@ type VideoTransfer struct {
 	cancel context.CancelFunc
 }
 
-// NodeVideosResponse 返回节点视频素材目录文件列表与实时传输进度列表。
+// NodeVideosResponse 返回节点视频素材目录文件列表、磁盘容量与实时传输进度列表。
 type NodeVideosResponse struct {
 	Dir       string              `json:"dir"`
+	Disk      *hubssh.DiskUsage   `json:"disk,omitempty"`
 	Files     []hubssh.VideoFile  `json:"files"`
 	Transfers []VideoTransfer     `json:"transfers"`
 }
 
-// ListNodeVideos 列出指定 VPS 的视频素材及当前/最近传输任务进度。
+// ListNodeVideos 列出指定 VPS 的视频素材、磁盘空间及当前/最近传输任务进度。
 func (s *Service) ListNodeVideos(ctx context.Context, nodeID string) (NodeVideosResponse, error) {
 	node, err := s.store.GetNodeWithSecrets(ctx, nodeID)
 	if err != nil {
@@ -50,13 +51,14 @@ func (s *Service) ListNodeVideos(ctx context.Context, nodeID string) (NodeVideos
 		return NodeVideosResponse{}, errors.New("ssh pool not initialized")
 	}
 
-	files, err := s.pool.ListVideos(ctx, node)
+	files, disk, err := s.pool.ListVideos(ctx, node)
 	if err != nil {
 		return NodeVideosResponse{}, err
 	}
 
 	return NodeVideosResponse{
 		Dir:       hubssh.RemoteVideosDir,
+		Disk:      disk,
 		Files:     files,
 		Transfers: s.listNodeTransfers(nodeID),
 	}, nil

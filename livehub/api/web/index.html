@@ -213,6 +213,24 @@
           </div>
         </div>
 
+        <!-- 选中 VPS 磁盘空间概览条 -->
+        <div id="video-disk-bar" class="hidden rounded-xl border border-neutral-200/90 bg-white px-5 py-4 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+          <div class="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+            <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
+              <span class="font-medium text-neutral-900">VPS 磁盘空间</span>
+              <span id="video-disk-avail" class="font-mono font-semibold text-emerald-700">剩余 -</span>
+              <span id="video-disk-used-total" class="font-mono text-neutral-500">已用 - / 总计 -</span>
+              <span id="video-assets-total" class="font-mono text-neutral-400">素材库 0 个文件</span>
+            </div>
+            <div class="flex items-center gap-3 sm:w-56">
+              <div class="h-2 flex-1 overflow-hidden rounded-full bg-neutral-100">
+                <div id="video-disk-fill" class="h-full rounded-full bg-neutral-900 transition-all duration-300" style="width:0%"></div>
+              </div>
+              <span id="video-disk-pct" class="w-11 text-right font-mono text-xs font-medium text-neutral-700 tabular-nums">0%</span>
+            </div>
+          </div>
+        </div>
+
         <div class="grid grid-cols-1 gap-5 lg:grid-cols-2">
           <!-- 本地文件上传卡片 -->
           <div class="rounded-xl border border-neutral-200/90 bg-white p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">

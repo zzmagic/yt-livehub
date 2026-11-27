@@ -7,6 +7,7 @@
     tasks: [],
     events: [],
     videos: [],
+    videoDisk: null,
     transfers: [],
     selectedVideoNode: '',
     revealedKeys: {},
@@ -562,7 +563,9 @@
     const nodeID = $('video-node-select').value || state.selectedVideoNode;
     if (!nodeID) {
       state.videos = [];
+      state.videoDisk = null;
       state.transfers = [];
+      renderVideoDisk();
       renderVideos();
       renderTransfers();
       return;
@@ -571,13 +574,64 @@
     try {
       const res = await api(`/api/v1/nodes/${nodeID}/videos`);
       state.videos = res.files || [];
+      state.videoDisk = res.disk || null;
       state.transfers = res.transfers || [];
+      renderVideoDisk();
       renderVideos();
       renderTransfers();
       updateVideoFastPoller();
     } catch (e) {
       if (!silent) toast(`获取视频目录失败：${e.message}`, 'err');
     }
+  }
+
+  function renderVideoDisk() {
+    const bar = $('video-disk-bar');
+    if (!bar) return;
+    if (!state.selectedVideoNode) {
+      bar.classList.add('hidden');
+      return;
+    }
+
+    let disk = state.videoDisk;
+    // 若 df 暂未返回，兜底使用节点心跳里的磁盘指标。
+    if (!disk) {
+      const node = state.nodes.find((n) => n.id === state.selectedVideoNode);
+      if (node && node.metrics && node.metrics.disk_total_gb > 0) {
+        const gb = 1024 * 1024 * 1024;
+        const total = Math.round(node.metrics.disk_total_gb * gb);
+        const used = Math.round(node.metrics.disk_used_gb * gb);
+        disk = {
+          total_bytes: total,
+          used_bytes: used,
+          avail_bytes: Math.max(0, total - used),
+          used_percent: node.metrics.disk_percent || 0,
+        };
+      }
+    }
+
+    if (!disk || !disk.total_bytes) {
+      bar.classList.add('hidden');
+      return;
+    }
+
+    bar.classList.remove('hidden');
+    const pct = Math.min(100, Math.max(0, disk.used_percent || 0));
+    const assetsBytes = state.videos.reduce((acc, f) => acc + (f.size_bytes || 0), 0);
+
+    $('video-disk-avail').textContent = `剩余 ${fmtBytes(disk.avail_bytes)}`;
+    $('video-disk-avail').className = pct >= 85
+      ? 'font-mono font-semibold text-red-600'
+      : (pct >= 70 ? 'font-mono font-semibold text-amber-700' : 'font-mono font-semibold text-emerald-700');
+    $('video-disk-used-total').textContent = `已用 ${fmtBytes(disk.used_bytes)} / 总计 ${fmtBytes(disk.total_bytes)}`;
+    $('video-assets-total').textContent = `素材库 ${state.videos.length} 个文件 (${fmtBytes(assetsBytes)})`;
+    $('video-disk-pct').textContent = `${pct.toFixed(1)}%`;
+
+    const fill = $('video-disk-fill');
+    fill.style.width = `${pct}%`;
+    fill.className = pct >= 85
+      ? 'h-full rounded-full bg-red-500 transition-all duration-300'
+      : (pct >= 70 ? 'h-full rounded-full bg-amber-500 transition-all duration-300' : 'h-full rounded-full bg-neutral-900 transition-all duration-300');
   }
 
   function updateVideoFastPoller() {
