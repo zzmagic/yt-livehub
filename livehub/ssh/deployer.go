@@ -209,7 +209,7 @@ func (d *Deployer) Deploy(ctx context.Context, node store.NodeSecrets, opts Depl
 		if opts.OnStep != nil {
 			opts.OnStep(step, msg)
 		}
-		d.logger.Info("deploy step", "node_id", node.ID, "step", step, "msg", msg)
+		d.logger.Info(line, "node", node.Name)
 	}
 	reportProgress := func(step, msg string) {
 		if opts.OnStep != nil {
