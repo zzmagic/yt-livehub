@@ -335,6 +335,21 @@
           ? `<button type="button" onclick="app.showTextDetail('部署错误 · ${esc(n.name)}', '${esc(n.last_deploy_error)}')" class="max-w-[220px] truncate text-left text-xs text-red-600 hover:underline" title="${esc(n.last_deploy_error)}">${esc(n.last_deploy_error)}</button>`
           : `<span class="font-mono text-xs text-neutral-500">${n.last_deploy_at ? fmtTime(n.last_deploy_at) : '-'}</span>`);
 
+      const remoteShort = n.agent_sha256 ? n.agent_sha256.slice(0, 8) : '';
+      const latestShort = n.latest_agent_sha256 ? n.latest_agent_sha256.slice(0, 8) : '';
+      const versionTitle = remoteShort
+        ? `远端 SHA-256: ${remoteShort}${latestShort ? ' / 本地: ' + latestShort : ''}`
+        : '';
+      const updateBadge = n.update_available
+        ? `<span class="inline-flex items-center rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800" title="${esc(versionTitle)}">有新版本</span>`
+        : '';
+
+      const deployBtn = n.update_available
+        ? `<button type="button" class="rounded-lg bg-neutral-900 px-2.5 py-1.5 text-xs font-medium text-white transition hover:bg-neutral-800" onclick="app.deployNode('${n.id}', false)">更新部署</button>`
+        : (n.status === 'online'
+          ? `<button type="button" class="rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-xs font-medium text-neutral-700 transition hover:bg-neutral-50" onclick="app.deployNode('${n.id}', false)">重检</button>`
+          : `<button type="button" class="rounded-lg bg-neutral-900 px-2.5 py-1.5 text-xs font-medium text-white transition hover:bg-neutral-800" onclick="app.deployNode('${n.id}', false)">部署</button>`);
+
       return `
         <tr class="transition hover:bg-neutral-50/70">
           <td class="px-5 py-4 align-middle">
@@ -348,13 +363,16 @@
           <td class="px-4 py-4 align-middle">${statusBadge(n.status)}</td>
           <td class="px-4 py-4 align-middle">${metricsCell}</td>
           <td class="px-4 py-4 align-middle">
-            <div class="font-mono text-xs text-neutral-700">${esc(n.agent_version || '-')}</div>
-            <div class="max-w-[160px] truncate font-mono text-[11px] text-neutral-400" title="${esc(n.ffmpeg_version || '')}">${esc(n.ffmpeg_version || '-')}</div>
+            <div class="flex flex-wrap items-center gap-1.5">
+              <span class="font-mono text-xs font-medium text-neutral-800" title="${esc(versionTitle)}">${esc(n.agent_version || '-')}</span>
+              ${updateBadge}
+            </div>
+            <div class="mt-0.5 max-w-[180px] truncate font-mono text-[11px] text-neutral-400" title="${esc(n.ffmpeg_version || '')}">${esc(n.ffmpeg_version || '-')}</div>
           </td>
           <td class="px-4 py-4 align-middle">${deployCell}</td>
           <td class="px-5 py-4 align-middle text-right">
             <div class="inline-flex flex-wrap justify-end gap-1.5">
-              <button type="button" class="rounded-lg bg-neutral-900 px-2.5 py-1.5 text-xs font-medium text-white transition hover:bg-neutral-800" onclick="app.deployNode('${n.id}', false)">部署</button>
+              ${deployBtn}
               <button type="button" class="rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-xs font-medium text-neutral-700 transition hover:bg-neutral-50" onclick="app.testSSH('${n.id}')">测试</button>
               <button type="button" class="rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-xs font-medium text-neutral-700 transition hover:bg-neutral-50" onclick="app.openNodeModal('${n.id}')">编辑</button>
               <button type="button" class="rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-xs font-medium text-neutral-600 transition hover:bg-neutral-50" onclick="app.resetHostKey('${n.id}')">重置指纹</button>

@@ -101,7 +101,7 @@ func main() {
 	}
 
 	go func() {
-		logger.Info("livehub listening", "url", accessURL, "addr", cfg.ListenAddr, "db", dbPath, "version", protocol.Version)
+		logger.Info("livehub listening", "url", accessURL, "addr", cfg.ListenAddr, "db", dbPath, "version", protocol.HubVersion)
 		if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			logger.Error("http server error", "error", err)
 			os.Exit(1)

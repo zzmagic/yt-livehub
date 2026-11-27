@@ -21,6 +21,7 @@ type HostMetrics struct {
 type HealthResponse struct {
 	Status        string      `json:"status"`
 	AgentVersion  string      `json:"agent_version"`
+	AgentSHA256   string      `json:"agent_sha256,omitempty"`
 	FFmpegVersion string      `json:"ffmpeg_version"`
 	UptimeSec     int64       `json:"uptime_sec"`
 	ActiveTasks   int         `json:"active_tasks"`

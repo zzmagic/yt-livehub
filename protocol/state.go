@@ -1,7 +1,10 @@
 package protocol
 
-// Version 可在编译时通过 -ldflags "-X yt-livehub/protocol.Version=..." 注入。
-var Version = "dev"
+// HubVersion 是控制端 livehub 的独立版本号，可在构建时通过 -ldflags 覆盖。
+var HubVersion = "v0.1.0"
+
+// AgentVersion 是 VPS 执行端 stream-agent 的独立内部版本号，仅用于 stream-agent，不与控制端共用。
+var AgentVersion = "v0.3.0"
 
 // DefaultYouTubeRTMPURL 默认的 YouTube 主推流地址。
 const DefaultYouTubeRTMPURL = "rtmp://a.rtmp.youtube.com/live2"

@@ -2,11 +2,15 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -22,6 +26,7 @@ type Server struct {
 	token         string
 	ffmpegPath    string
 	ffmpegVersion string
+	agentSHA256   string
 	startedAt     time.Time
 	manager       *supervisor.Manager
 	collector     *metrics.Collector
@@ -30,7 +35,7 @@ type Server struct {
 	mux           *http.ServeMux
 }
 
-// New 创建 stream-agent HTTP 处理器。
+// New 创建 stream-agent HTTP 处理器，并在启动时计算自身二进制 SHA-256 供控制端精准判断更新。
 func New(token, ffmpegPath string, mgr *supervisor.Manager, logger *slog.Logger) *Server {
 	if logger == nil {
 		logger = slog.Default()
@@ -40,6 +45,7 @@ func New(token, ffmpegPath string, mgr *supervisor.Manager, logger *slog.Logger)
 		token:         strings.TrimSpace(token),
 		ffmpegPath:    ffmpegPath,
 		ffmpegVersion: ffVer,
+		agentSHA256:   computeSelfSHA256(),
 		startedAt:     time.Now(),
 		manager:       mgr,
 		collector:     metrics.NewCollector(),
@@ -49,6 +55,23 @@ func New(token, ffmpegPath string, mgr *supervisor.Manager, logger *slog.Logger)
 	}
 	s.routes()
 	return s
+}
+
+func computeSelfSHA256() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	f, err := os.Open(exe)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return ""
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 func (s *Server) routes() {
@@ -90,7 +113,8 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, protocol.HealthResponse{
 		Status:        "ok",
-		AgentVersion:  protocol.Version,
+		AgentVersion:  protocol.AgentVersion,
+		AgentSHA256:   s.agentSHA256,
 		FFmpegVersion: s.ffmpegVersion,
 		UptimeSec:     int64(time.Since(s.startedAt).Seconds()),
 		ActiveTasks:   s.manager.ActiveCount(),

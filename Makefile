@@ -1,7 +1,7 @@
 .PHONY: build-css build-agent build-hub build run test clean
 
-VERSION ?= dev
-LDFLAGS := -s -w -X yt-livehub/protocol.Version=$(VERSION)
+HUB_VERSION ?= v0.1.0
+AGENT_VERSION ?= v0.3.0
 
 ## 使用 Tailwind CSS v4 编译前端样式到 livehub/api/web/style.css（零 node_modules 污染仓库）
 build-css:
@@ -10,11 +10,11 @@ build-css:
 ## 交叉编译 linux/amd64 版 stream-agent 输出至 stream-agent/bin/stream-agent
 build-agent:
 	mkdir -p stream-agent/bin
-	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "$(LDFLAGS)" -o stream-agent/bin/stream-agent ./stream-agent
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w -X yt-livehub/protocol.AgentVersion=$(AGENT_VERSION)" -o stream-agent/bin/stream-agent ./stream-agent
 
 ## 编译本机可运行的 livehub（内嵌 Web 管理页）
 build-hub:
-	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o livehub-bin ./livehub
+	CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X yt-livehub/protocol.HubVersion=$(HUB_VERSION)" -o livehub-bin ./livehub
 
 ## 同时构建 agent 与 hub
 build: build-agent build-hub

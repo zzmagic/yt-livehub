@@ -41,12 +41,15 @@ type AgentAPI interface {
 	ProbeDouyin(ctx context.Context, node store.NodeSecrets, req protocol.DouyinProbeRequest) (*protocol.DouyinProbeResponse, error)
 }
 
-// NodeView 合并持久化节点与内存中的实时资源指标及部署进度。
+// NodeView 合并持久化节点与内存中的实时资源指标、运行哈希及部署进度。
 type NodeView struct {
 	store.Node
-	ActiveTasks    int                   `json:"active_tasks"`
-	Metrics        *protocol.HostMetrics `json:"metrics,omitempty"`
-	DeployProgress string                `json:"deploy_progress,omitempty"`
+	ActiveTasks       int                   `json:"active_tasks"`
+	Metrics           *protocol.HostMetrics `json:"metrics,omitempty"`
+	DeployProgress    string                `json:"deploy_progress,omitempty"`
+	AgentSHA256       string                `json:"agent_sha256,omitempty"`
+	LatestAgentSHA256 string                `json:"latest_agent_sha256,omitempty"`
+	UpdateAvailable   bool                  `json:"update_available"`
 }
 
 // TaskLiveMetrics 仅保存在内存中的高频实时推流指标（不每 5 秒写 SQLite）。
@@ -112,6 +115,7 @@ type Service struct {
 	nodeMetrics    map[string]protocol.HostMetrics
 	nodeActive     map[string]int
 	nodeFailures   map[string]int
+	nodeAgentSHA   map[string]string
 	taskLive       map[string]TaskLiveMetrics
 	deploying      map[string]bool
 	deployProgress map[string]string
@@ -145,6 +149,7 @@ func New(
 		nodeMetrics:    make(map[string]protocol.HostMetrics),
 		nodeActive:     make(map[string]int),
 		nodeFailures:   make(map[string]int),
+		nodeAgentSHA:   make(map[string]string),
 		taskLive:       make(map[string]TaskLiveMetrics),
 		deploying:      make(map[string]bool),
 		deployProgress: make(map[string]string),
@@ -204,27 +209,23 @@ func (s *Service) Overview(ctx context.Context) (OverviewSummary, error) {
 	return ov, nil
 }
 
-// ListNodes 列出全部 VPS 节点及其实时内存指标。
+// ListNodes 列出全部 VPS 节点及其实时内存指标与更新检测状态。
 func (s *Service) ListNodes(ctx context.Context) ([]NodeView, error) {
 	nodes, err := s.store.ListNodes(ctx)
 	if err != nil {
 		return nil, err
 	}
+	latestSHA := ""
+	if s.binaries != nil {
+		latestSHA = s.binaries.CurrentAgentSHA256()
+	}
+
 	s.memMu.RLock()
 	defer s.memMu.RUnlock()
 
 	views := make([]NodeView, 0, len(nodes))
 	for _, n := range nodes {
-		v := NodeView{
-			Node:           n,
-			ActiveTasks:    s.nodeActive[n.ID],
-			DeployProgress: s.deployProgress[n.ID],
-		}
-		if m, ok := s.nodeMetrics[n.ID]; ok {
-			mc := m
-			v.Metrics = &mc
-		}
-		views = append(views, v)
+		views = append(views, s.buildNodeViewLocked(n, latestSHA))
 	}
 	return views, nil
 }
@@ -235,18 +236,30 @@ func (s *Service) GetNode(ctx context.Context, id string) (NodeView, error) {
 	if err != nil {
 		return NodeView{}, err
 	}
+	latestSHA := ""
+	if s.binaries != nil {
+		latestSHA = s.binaries.CurrentAgentSHA256()
+	}
 	s.memMu.RLock()
 	defer s.memMu.RUnlock()
+	return s.buildNodeViewLocked(n, latestSHA), nil
+}
+
+func (s *Service) buildNodeViewLocked(n store.Node, latestSHA string) NodeView {
+	remoteSHA := s.nodeAgentSHA[n.ID]
 	v := NodeView{
-		Node:           n,
-		ActiveTasks:    s.nodeActive[n.ID],
-		DeployProgress: s.deployProgress[n.ID],
+		Node:              n,
+		ActiveTasks:       s.nodeActive[n.ID],
+		DeployProgress:    s.deployProgress[n.ID],
+		AgentSHA256:       remoteSHA,
+		LatestAgentSHA256: latestSHA,
+		UpdateAvailable:   n.Status == protocol.NodeStatusOnline && latestSHA != "" && remoteSHA != latestSHA,
 	}
 	if m, ok := s.nodeMetrics[n.ID]; ok {
 		mc := m
 		v.Metrics = &mc
 	}
-	return v, nil
+	return v
 }
 
 // CreateNode 新增 VPS 节点。
@@ -293,6 +306,7 @@ func (s *Service) DeleteNode(ctx context.Context, id string) error {
 	delete(s.nodeMetrics, id)
 	delete(s.nodeActive, id)
 	delete(s.nodeFailures, id)
+	delete(s.nodeAgentSHA, id)
 	s.memMu.Unlock()
 	_ = s.store.AddEvent(ctx, "node", id, "node_deleted", "info", "删除 VPS 节点", "")
 	return nil
@@ -393,6 +407,9 @@ func (s *Service) DeployNode(ctx context.Context, id string, forceRestart bool) 
 	_ = s.store.UpdateNodeDeployResult(ctx, id, protocol.NodeStatusOnline, res.AgentVersion, res.FFmpegVersion, "")
 	s.memMu.Lock()
 	s.nodeFailures[id] = 0
+	if res.AgentSHA256 != "" {
+		s.nodeAgentSHA[id] = res.AgentSHA256
+	}
 	s.memMu.Unlock()
 
 	summary := "部署成功并在线"
@@ -800,6 +817,7 @@ func (s *Service) pollNode(ctx context.Context, node store.NodeSecrets) {
 	s.nodeFailures[node.ID] = 0
 	s.nodeMetrics[node.ID] = health.Metrics
 	s.nodeActive[node.ID] = health.ActiveTasks
+	s.nodeAgentSHA[node.ID] = health.AgentSHA256
 	s.memMu.Unlock()
 
 	if node.Status != protocol.NodeStatusOnline || node.AgentVersion != health.AgentVersion || node.FFmpegVersion != health.FFmpegVersion {

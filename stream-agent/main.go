@@ -37,7 +37,7 @@ func main() {
 	flag.Parse()
 
 	if *showVersion {
-		fmt.Println(protocol.Version)
+		fmt.Println(protocol.AgentVersion)
 		return
 	}
 
@@ -73,7 +73,7 @@ func main() {
 	}
 
 	go func() {
-		logger.Info("stream-agent listening", "addr", cfg.ListenAddr, "version", protocol.Version)
+		logger.Info("stream-agent listening", "addr", cfg.ListenAddr, "version", protocol.AgentVersion)
 		if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			logger.Error("http server error", "error", err)
 			os.Exit(1)

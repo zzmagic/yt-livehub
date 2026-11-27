@@ -54,7 +54,7 @@ func TestServerAuthAndEndpoints(t *testing.T) {
 	var health protocol.HealthResponse
 	_ = json.NewDecoder(resp.Body).Decode(&health)
 	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || health.Status != "ok" {
+	if resp.StatusCode != http.StatusOK || health.Status != "ok" || len(health.AgentSHA256) != 64 {
 		t.Fatalf("unexpected health response: code=%d body=%+v", resp.StatusCode, health)
 	}
 

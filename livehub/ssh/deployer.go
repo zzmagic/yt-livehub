@@ -55,6 +55,7 @@ type DeployOptions struct {
 // DeployResult 记录部署完成后的状态与变更摘要。
 type DeployResult struct {
 	AgentVersion     string   `json:"agent_version"`
+	AgentSHA256      string   `json:"agent_sha256,omitempty"`
 	FFmpegVersion    string   `json:"ffmpeg_version"`
 	FFmpegDownloaded bool     `json:"ffmpeg_downloaded"`
 	AgentUploaded    bool     `json:"agent_uploaded"`
@@ -101,6 +102,15 @@ func (b *BinaryStore) CheckReady() []string {
 		missing = append(missing, p)
 	}
 	return missing
+}
+
+// CurrentAgentSHA256 返回本机待部署的 stream-agent 二进制当前 SHA-256（按文件 mtime+size 懒缓存，未编译时返回空）。
+func (b *BinaryStore) CurrentAgentSHA256() string {
+	_, sum, _, err := b.fileAndHash("stream-agent")
+	if err != nil {
+		return ""
+	}
+	return sum
 }
 
 func (b *BinaryStore) fileAndHash(name string) (path, hash string, size int64, err error) {
@@ -307,6 +317,7 @@ func (d *Deployer) Deploy(ctx context.Context, node store.NodeSecrets, opts Depl
 		return res, fmt.Errorf("step verify: %w", err)
 	}
 	res.AgentVersion = health.AgentVersion
+	res.AgentSHA256 = health.AgentSHA256
 	if health.FFmpegVersion != "" {
 		res.FFmpegVersion = health.FFmpegVersion
 	}
