@@ -190,6 +190,8 @@ tbody tr:hover { background: rgba(255, 255, 255, 0.02); }
 .badge-blue { background: rgba(56, 189, 248, 0.14); color: #7dd3fc; }
 .badge-amber { background: rgba(245, 158, 11, 0.16); color: #fbbf24; }
 .badge-red { background: rgba(239, 68, 68, 0.16); color: #f87171; }
+.badge-purple { background: rgba(168, 85, 247, 0.16); color: #c084fc; }
+.badge-cyan { background: rgba(6, 182, 212, 0.16); color: #22d3ee; }
 .badge-gray { background: rgba(148, 163, 184, 0.14); color: #94a3b8; }
 
 /* 按钮 */

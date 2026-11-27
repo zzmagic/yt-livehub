@@ -10,21 +10,28 @@ import (
 	"time"
 
 	"yt-livehub/protocol"
+	"yt-livehub/protocol/douyin"
 	"yt-livehub/stream-agent/ffmpeg"
 )
 
 // Options 配置推流看护状态机的时序与容错参数。
 type Options struct {
-	FFmpegPath        string
-	StableThreshold   time.Duration // 认为推流已稳定进入 streaming 的最短时长（默认 5s）
-	ResetBackoffAfter time.Duration // 持续稳定满该时长后重置退避与快速失败计数（默认 60s）
-	StallTimeout      time.Duration // -progress 无推进超过该时长视为卡死强杀（默认 30s）
-	FastFailWindow    time.Duration // 启动后在此时间内退出计一次快速失败（默认 10s）
-	MaxFastFails      int           // 连续快速失败达此次数转入 error 停止空转（默认 5）
-	BaseBackoff       time.Duration // 初始退避间隔（默认 3s）
-	MaxBackoff        time.Duration // 最大退避间隔（默认 60s）
-	StopGracePeriod   time.Duration // 停止进程组优雅等待时长（默认 5s）
-	WatchdogInterval  time.Duration // 看门狗检查周期（默认 1s）
+	FFmpegPath              string
+	StableThreshold         time.Duration // 认为推流已稳定进入 streaming 的最短时长（默认 5s）
+	ResetBackoffAfter       time.Duration // 持续稳定满该时长后重置退避与快速失败计数（默认 60s）
+	StallTimeout            time.Duration // -progress 无推进超过该时长视为卡死强杀（默认 30s）
+	FastFailWindow          time.Duration // 启动后在此时间内退出计一次快速失败（默认 10s）
+	MaxFastFails            int           // 连续快速失败达此次数转入 error 停止空转（默认 5）
+	BaseBackoff             time.Duration // 初始退避间隔（默认 3s）
+	MaxBackoff              time.Duration // 最大退避间隔（默认 60s）
+	StopGracePeriod         time.Duration // 停止进程组优雅等待时长（默认 5s）
+	WatchdogInterval        time.Duration // 看门狗检查周期（默认 1s）
+	DouyinParser            DouyinParser  // 可选注入的抖音解析器（默认使用 douyin.NewParser）
+	DouyinCheckInterval     time.Duration // 抖音垫播期间检测重新开播的间隔（默认 60s）
+	DouyinRateLimitCooldown time.Duration // 触发 403/429/444 限流时的冷却时间（默认 15m）
+	RecordSegmentSeconds    int           // 抖音边推边录切片时长（默认 3600s = 1 小时）
+	RecordPruneInterval     time.Duration // 清理旧切片周期（默认 30s）
+	MinRecordSegmentAge     time.Duration // 下播时优先选最新切片的最短时长（默认 10m）
 }
 
 func (o Options) withDefaults() Options {
@@ -91,7 +98,17 @@ func NewTaskSupervisor(taskID string, opts Options, logger *slog.Logger) *TaskSu
 
 // Start 启动或按新参数重启推流任务。若已在运行且参数完全一致，直接幂等返回。
 func (s *TaskSupervisor) Start(spec protocol.TaskSpec) (protocol.TaskStatus, error) {
-	if _, err := ffmpeg.BuildArgs(spec); err != nil {
+	if spec.SourceType == protocol.SourceTypeDouyin {
+		if _, err := douyin.ExtractRoomID(spec.SourcePath); err != nil {
+			s.enterErrorState(err.Error(), "")
+			return s.Status(), err
+		}
+		if spec.RTMPURL == "" || spec.StreamKey == "" {
+			err := fmt.Errorf("rtmp_url and stream_key are required")
+			s.enterErrorState(err.Error(), "")
+			return s.Status(), err
+		}
+	} else if _, err := ffmpeg.BuildArgs(spec); err != nil {
 		s.mu.Lock()
 		s.status.State = protocol.TaskStateError
 		s.status.LastError = err.Error()
@@ -115,17 +132,19 @@ func (s *TaskSupervisor) Start(spec protocol.TaskSpec) (protocol.TaskStatus, err
 	}
 
 	// 启动前直接用 os.Stat 校验本地片源，避免启动后进入无意义重试。
-	if err := ffmpeg.ValidateLocalSource(spec); err != nil {
-		s.mu.Lock()
-		s.spec = spec
-		s.status.State = protocol.TaskStateError
-		s.status.PID = 0
-		s.status.LastError = err.Error()
-		s.status.UpdatedAt = time.Now()
-		st := s.snapshotLocked()
-		s.mu.Unlock()
-		s.logger.Warn("source pre-check failed", "error", err)
-		return st, err
+	if spec.SourceType != protocol.SourceTypeDouyin {
+		if err := ffmpeg.ValidateLocalSource(spec); err != nil {
+			s.mu.Lock()
+			s.spec = spec
+			s.status.State = protocol.TaskStateError
+			s.status.PID = 0
+			s.status.LastError = err.Error()
+			s.status.UpdatedAt = time.Now()
+			st := s.snapshotLocked()
+			s.mu.Unlock()
+			s.logger.Warn("source pre-check failed", "error", err)
+			return st, err
+		}
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -138,14 +157,19 @@ func (s *TaskSupervisor) Start(spec protocol.TaskSpec) (protocol.TaskStatus, err
 	s.loopCancel = cancel
 	s.loopDone = done
 	s.status = protocol.TaskStatus{
-		TaskID:    spec.TaskID,
-		State:     protocol.TaskStateStarting,
-		UpdatedAt: time.Now(),
+		TaskID:           spec.TaskID,
+		State:            protocol.TaskStateStarting,
+		LatestRecordPath: s.status.LatestRecordPath,
+		UpdatedAt:        time.Now(),
 	}
 	st := s.snapshotLocked()
 	s.mu.Unlock()
 
-	go s.runLoop(ctx, done, spec)
+	if spec.SourceType == protocol.SourceTypeDouyin {
+		go s.runDouyinLoop(ctx, done, spec)
+	} else {
+		go s.runLoop(ctx, done, spec)
+	}
 	return st, nil
 }
 
@@ -193,7 +217,7 @@ func (s *TaskSupervisor) Status() protocol.TaskStatus {
 
 func (s *TaskSupervisor) snapshotLocked() protocol.TaskStatus {
 	st := s.status
-	if st.StartedAt != nil && (st.State == protocol.TaskStateStreaming || st.State == protocol.TaskStateStarting) {
+	if st.StartedAt != nil && (st.State == protocol.TaskStateStreaming || st.State == protocol.TaskStateStarting || st.State == protocol.TaskStateFallback) {
 		st.UptimeSec = int64(time.Since(*st.StartedAt).Seconds())
 		if st.UptimeSec < 0 {
 			st.UptimeSec = 0

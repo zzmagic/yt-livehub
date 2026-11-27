@@ -77,6 +77,14 @@ func (c *AgentClient) CheckFile(ctx context.Context, node store.NodeSecrets, fil
 	return &resp, nil
 }
 
+func (c *AgentClient) ProbeDouyin(ctx context.Context, node store.NodeSecrets, req protocol.DouyinProbeRequest) (*protocol.DouyinProbeResponse, error) {
+	var resp protocol.DouyinProbeResponse
+	if err := c.doJSON(ctx, node, http.MethodPost, "/api/v1/douyin/probe", req, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
 func (c *AgentClient) doJSON(ctx context.Context, node store.NodeSecrets, method, path string, reqBody any, respOut any) error {
 	var bodyBytes []byte
 	if reqBody != nil {

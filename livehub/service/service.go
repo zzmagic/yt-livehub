@@ -38,6 +38,7 @@ type AgentAPI interface {
 	StartTask(ctx context.Context, node store.NodeSecrets, spec protocol.TaskSpec) (*protocol.TaskStatus, error)
 	StopTask(ctx context.Context, node store.NodeSecrets, taskID string) (*protocol.TaskStatus, error)
 	CheckFile(ctx context.Context, node store.NodeSecrets, filePath string) (*protocol.FileCheckResponse, error)
+	ProbeDouyin(ctx context.Context, node store.NodeSecrets, req protocol.DouyinProbeRequest) (*protocol.DouyinProbeResponse, error)
 }
 
 // NodeView 合并持久化节点与内存中的实时资源指标及部署进度。
@@ -50,11 +51,14 @@ type NodeView struct {
 
 // TaskLiveMetrics 仅保存在内存中的高频实时推流指标（不每 5 秒写 SQLite）。
 type TaskLiveMetrics struct {
+	Mode        string    `json:"mode,omitempty"`
 	PID         int       `json:"pid,omitempty"`
 	BitrateKbps float64   `json:"bitrate_kbps,omitempty"`
 	FPS         float64   `json:"fps,omitempty"`
 	Speed       string    `json:"speed,omitempty"`
 	UptimeSec   int64     `json:"uptime_sec,omitempty"`
+	AnchorName  string    `json:"anchor_name,omitempty"`
+	RoomTitle   string    `json:"room_title,omitempty"`
 	RecentLogs  string    `json:"recent_logs,omitempty"`
 	UpdatedAt   time.Time `json:"updated_at"`
 }
@@ -62,11 +66,14 @@ type TaskLiveMetrics struct {
 // TaskView 合并持久化任务与内存中的高频推流指标。
 type TaskView struct {
 	store.Task
+	Mode        string  `json:"mode,omitempty"`
 	PID         int     `json:"pid,omitempty"`
 	BitrateKbps float64 `json:"bitrate_kbps,omitempty"`
 	FPS         float64 `json:"fps,omitempty"`
 	Speed       string  `json:"speed,omitempty"`
 	UptimeSec   int64   `json:"uptime_sec,omitempty"`
+	AnchorName  string  `json:"anchor_name,omitempty"`
+	RoomTitle   string  `json:"room_title,omitempty"`
 	RecentLogs  string  `json:"recent_logs,omitempty"`
 }
 
@@ -184,9 +191,9 @@ func (s *Service) Overview(ctx context.Context) (OverviewSummary, error) {
 	}
 	for _, t := range tasks {
 		switch t.RuntimeState {
-		case protocol.TaskStateStreaming, protocol.TaskStateStarting:
+		case protocol.TaskStateStreaming, protocol.TaskStateStarting, protocol.TaskStateFallback:
 			ov.StreamingTasks++
-		case protocol.TaskStateReconnecting:
+		case protocol.TaskStateReconnecting, protocol.TaskStateWaiting:
 			ov.Reconnecting++
 		case protocol.TaskStateError:
 			ov.ErrorTasks++
@@ -405,6 +412,39 @@ func (s *Service) CheckNodeFile(ctx context.Context, nodeID, filePath string) (*
 	return s.agent.CheckFile(ctx, node, filePath)
 }
 
+// GetDouyinSettings 返回脱敏后的全局抖音设置。
+func (s *Service) GetDouyinSettings(ctx context.Context) (store.DouyinSettings, error) {
+	sec, err := s.store.GetDouyinSettingsSecrets(ctx)
+	if err != nil {
+		return store.DouyinSettings{}, err
+	}
+	return sec.DouyinSettings, nil
+}
+
+// UpdateDouyinSettings 更新全局抖音设置（Cookie 加密存储）。
+func (s *Service) UpdateDouyinSettings(ctx context.Context, cookie string, clearCookie bool, checkIntervalSec int) (store.DouyinSettings, error) {
+	res, err := s.store.SaveDouyinSettings(ctx, cookie, clearCookie, checkIntervalSec)
+	if err != nil {
+		return store.DouyinSettings{}, err
+	}
+	_ = s.store.AddEvent(ctx, "node", "global", "douyin_settings_updated", "info", "已更新全局抖音设置", "")
+	return res, nil
+}
+
+// ProbeDouyinOnNode 让指定 VPS 上的 stream-agent 实时探测抖音直播间状态（自动附带全局加密 Cookie）。
+func (s *Service) ProbeDouyinOnNode(ctx context.Context, nodeID string, req protocol.DouyinProbeRequest) (*protocol.DouyinProbeResponse, error) {
+	node, err := s.store.GetNodeWithSecrets(ctx, nodeID)
+	if err != nil {
+		return nil, err
+	}
+	if req.Cookie == "" {
+		if dyCfg, cfgErr := s.store.GetDouyinSettingsSecrets(ctx); cfgErr == nil {
+			req.Cookie = dyCfg.Cookie
+		}
+	}
+	return s.agent.ProbeDouyin(ctx, node, req)
+}
+
 // ListTasks 列出推流任务并合并内存高频指标。
 func (s *Service) ListTasks(ctx context.Context, nodeID string) ([]TaskView, error) {
 	tasks, err := s.store.ListTasks(ctx, nodeID)
@@ -435,11 +475,14 @@ func (s *Service) GetTask(ctx context.Context, id string) (TaskView, error) {
 func (s *Service) mergeTaskViewLocked(t store.Task) TaskView {
 	v := TaskView{Task: t}
 	if live, ok := s.taskLive[t.ID]; ok {
+		v.Mode = live.Mode
 		v.PID = live.PID
 		v.BitrateKbps = live.BitrateKbps
 		v.FPS = live.FPS
 		v.Speed = live.Speed
 		v.UptimeSec = live.UptimeSec
+		v.AnchorName = live.AnchorName
+		v.RoomTitle = live.RoomTitle
 		v.RecentLogs = live.RecentLogs
 	}
 	return v
@@ -512,11 +555,24 @@ func coreStreamParamsChanged(existing store.TaskSecret, in store.TaskInput) bool
 		return true
 	}
 	loop := in.LoopEnabled
-	if in.SourceType == protocol.SourceTypeRemoteURL {
+	if in.SourceType == protocol.SourceTypeRemoteURL || in.SourceType == protocol.SourceTypeDouyin {
 		loop = false
 	}
-	if loop != existing.LoopEnabled || in.CopyCodec != existing.CopyCodec || in.ReadNativeRate != existing.ReadNativeRate {
+	readNative := in.ReadNativeRate
+	if in.SourceType == protocol.SourceTypeDouyin {
+		readNative = false
+	}
+	if loop != existing.LoopEnabled || in.CopyCodec != existing.CopyCodec || readNative != existing.ReadNativeRate {
 		return true
+	}
+	if existing.SourceType == protocol.SourceTypeDouyin {
+		if (in.DouyinQuality != "" && in.DouyinQuality != existing.DouyinQuality) ||
+			in.DouyinRecordEnabled != existing.DouyinRecordEnabled ||
+			(in.DouyinOfflineAction != "" && in.DouyinOfflineAction != existing.DouyinOfflineAction) ||
+			in.DouyinFallbackVideo != existing.DouyinFallbackVideo ||
+			in.DouyinAutoSwitchBack != existing.DouyinAutoSwitchBack {
+			return true
+		}
 	}
 	extra := in.ExtraArgs
 	if extra == nil {
@@ -602,7 +658,8 @@ func (s *Service) StartTask(ctx context.Context, id string) (TaskView, error) {
 		return TaskView{}, err
 	}
 
-	spec := toTaskSpec(taskSec)
+	dyCfg, _ := s.store.GetDouyinSettingsSecrets(ctx)
+	spec := toTaskSpec(taskSec, dyCfg)
 	agentSt, err := s.agent.StartTask(ctx, nodeSec, spec)
 	if err != nil {
 		// 下发失败则回滚 desired_state，避免巡检器无限盲目拉起无效任务。
@@ -752,13 +809,29 @@ func (s *Service) reconcileNodeTasks(ctx context.Context, node store.NodeSecrets
 		dbMap[dt.ID] = dt
 	}
 
-	// 1. 对齐数据库中的所有任务（状态更新、缺口自动恢复、滞后补发停止）。
+	// 1. 对齐数据库中的所有任务（状态更新、缺口自动恢复、滞后补发停止、抖音下播自动停止同步）。
+	dyCfg, _ := s.store.GetDouyinSettingsSecrets(ctx)
 	for _, dt := range dbTasks {
 		at, onAgent := agentMap[dt.ID]
 
 		if onAgent {
 			// 同步高频实时指标到内存。
 			s.setTaskLive(dt.ID, at)
+
+			// 若 Agent 保存了新的 1 小时录播视频路径，同步落库。
+			if at.LatestRecordPath != "" && at.LatestRecordPath != dt.LatestRecordPath {
+				_ = s.store.UpdateTaskLatestRecord(ctx, dt.ID, at.LatestRecordPath)
+			}
+
+			// 抖音任务因主播下播且策略为 stop/无录播而自动停止：同步 desired_state=stopped，避免被误认为异常重启。
+			if dt.DesiredState == protocol.DesiredStateRunning && at.State == protocol.TaskStateIdle && at.Mode == "offline_stopped" {
+				_ = s.store.SetTaskDesiredState(ctx, dt.ID, protocol.DesiredStateStopped)
+				_ = s.store.UpdateTaskRuntime(ctx, dt.ID, protocol.TaskStateIdle, at.ReconnectCount, at.LastError, nil)
+				s.clearTaskLive(dt.ID)
+				_ = s.store.AddEvent(ctx, "task", dt.ID, "douyin_offline_stopped", "info",
+					fmt.Sprintf("任务 %s：%s", dt.Name, at.LastError), "")
+				continue
+			}
 
 			// 滞后停止对账：数据库期望 stopped，但 Agent 上仍活跃 -> 补发 stop。
 			if dt.DesiredState == protocol.DesiredStateStopped && at.State.IsActive() {
@@ -786,7 +859,7 @@ func (s *Service) reconcileNodeTasks(ctx context.Context, node store.NodeSecrets
 			// 若已处于熔断 error 状态，不自动反复拉起；否则开启了 auto_recover 且有推流码则自动恢复。
 			if dt.AutoRecover && dt.RuntimeState != protocol.TaskStateError && dt.StreamKey != "" {
 				s.logger.Info("reconcile: auto recovering missing running task", "task_id", dt.ID, "node_id", node.ID)
-				if started, err := s.agent.StartTask(ctx, node, toTaskSpec(dt)); err == nil {
+				if started, err := s.agent.StartTask(ctx, node, toTaskSpec(dt, dyCfg)); err == nil {
 					_ = s.store.UpdateTaskRuntime(ctx, dt.ID, started.State, started.ReconnectCount, started.LastError, started.StartedAt)
 					s.setTaskLive(dt.ID, *started)
 					_ = s.store.AddEvent(ctx, "task", dt.ID, "reconcile_recovered", "info", "双向对账：检测到节点重启或任务丢失，已自动重新拉起推流", "")
@@ -824,17 +897,23 @@ func (s *Service) recordRuntimeTransitionEvent(ctx context.Context, prev store.T
 	case cur.State == protocol.TaskStateStreaming && prev.RuntimeState != protocol.TaskStateStreaming:
 		_ = s.store.AddEvent(ctx, "task", prev.ID, "task_streaming", "info",
 			fmt.Sprintf("任务 %s 已正常推流", prev.Name), "")
+	case cur.State == protocol.TaskStateFallback && prev.RuntimeState != protocol.TaskStateFallback:
+		_ = s.store.AddEvent(ctx, "task", prev.ID, "task_fallback", "info",
+			fmt.Sprintf("任务 %s 主播已下播，已自动切换视频垫播（%s）", prev.Name, cur.Mode), "")
 	}
 }
 
 func (s *Service) setTaskLive(taskID string, st protocol.TaskStatus) {
 	s.memMu.Lock()
 	s.taskLive[taskID] = TaskLiveMetrics{
+		Mode:        st.Mode,
 		PID:         st.PID,
 		BitrateKbps: st.BitrateKbps,
 		FPS:         st.FPS,
 		Speed:       st.Speed,
 		UptimeSec:   st.UptimeSec,
+		AnchorName:  st.AnchorName,
+		RoomTitle:   st.RoomTitle,
 		RecentLogs:  st.RecentLogs,
 		UpdatedAt:   st.UpdatedAt,
 	}
@@ -847,16 +926,28 @@ func (s *Service) clearTaskLive(taskID string) {
 	s.memMu.Unlock()
 }
 
-func toTaskSpec(t store.TaskSecret) protocol.TaskSpec {
-	return protocol.TaskSpec{
-		TaskID:         t.ID,
-		SourceType:     t.SourceType,
-		SourcePath:     t.SourcePath,
-		RTMPURL:        t.RTMPURL,
-		StreamKey:      t.StreamKey,
-		LoopEnabled:    t.LoopEnabled,
-		CopyCodec:      t.CopyCodec,
-		ReadNativeRate: t.ReadNativeRate,
-		ExtraArgs:      t.ExtraArgs,
+func toTaskSpec(t store.TaskSecret, dyCfg store.DouyinSettingsSecrets) protocol.TaskSpec {
+	spec := protocol.TaskSpec{
+		TaskID:                 t.ID,
+		SourceType:             t.SourceType,
+		SourcePath:             t.SourcePath,
+		RTMPURL:                t.RTMPURL,
+		StreamKey:              t.StreamKey,
+		LoopEnabled:            t.LoopEnabled,
+		CopyCodec:              t.CopyCodec,
+		ReadNativeRate:         t.ReadNativeRate,
+		ExtraArgs:              t.ExtraArgs,
+		DouyinQuality:          t.DouyinQuality,
+		DouyinRecordEnabled:    t.DouyinRecordEnabled,
+		DouyinOfflineAction:    t.DouyinOfflineAction,
+		DouyinFallbackVideo:    t.DouyinFallbackVideo,
+		DouyinAutoSwitchBack:   t.DouyinAutoSwitchBack,
+		DouyinCheckIntervalSec: dyCfg.CheckIntervalSec,
+		RecordOutputDir:        hubssh.RemoteVideosDir,
+		ExistingRecordPath:     t.LatestRecordPath,
 	}
+	if t.SourceType == protocol.SourceTypeDouyin {
+		spec.DouyinCookie = dyCfg.Cookie
+	}
+	return spec
 }

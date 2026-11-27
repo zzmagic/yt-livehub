@@ -90,6 +90,8 @@
       deploying: ['badge-blue', '部署中'],
       stopping: ['badge-blue', '停止中'],
       reconnecting: ['badge-amber', '重连中'],
+      waiting: ['badge-purple', '等待/冷却'],
+      fallback: ['badge-cyan', '视频垫播中'],
       offline: ['badge-red', '离线'],
       deploy_failed: ['badge-red', '部署失败'],
       error: ['badge-red', '错误'],
@@ -278,24 +280,25 @@
   }
 
   async function loadTaskVideoPicker(nodeID) {
-    const picker = $('task-video-picker');
-    if (!picker) return;
+    const pickers = [$('task-video-picker'), $('task-fallback-picker')].filter(Boolean);
+    if (!pickers.length) return;
     if (!nodeID) {
-      picker.innerHTML = `<option value="">-- 请先选择目标 VPS 节点 --</option>`;
+      pickers.forEach((p) => { p.innerHTML = `<option value="">-- 请先选择目标 VPS 节点 --</option>`; });
       return;
     }
-    picker.innerHTML = `<option value="">加载中...</option>`;
+    pickers.forEach((p) => { p.innerHTML = `<option value="">加载中...</option>`; });
     try {
       const res = await api(`/api/v1/nodes/${nodeID}/videos`);
       const files = res.files || [];
       if (!files.length) {
-        picker.innerHTML = `<option value="">-- 该 VPS 素材库暂无文件，可手动输入或去“视频素材”上传 --</option>`;
+        pickers.forEach((p) => { p.innerHTML = `<option value="">-- 该 VPS 素材库暂无文件，可手动输入或去“视频素材”上传 --</option>`; });
         return;
       }
-      picker.innerHTML = `<option value="">-- 快速选择该 VPS 素材库中的视频 (${files.length} 个) --</option>` +
+      const opts = `<option value="">-- 快速选择该 VPS 素材库中的视频 (${files.length} 个) --</option>` +
         files.map((f) => `<option value="${esc(f.path)}">${esc(f.name)} (${fmtBytes(f.size_bytes)})</option>`).join('');
+      pickers.forEach((p) => { p.innerHTML = opts; });
     } catch {
-      picker.innerHTML = `<option value="">-- 暂无法读取素材库（节点未在线），可手动填写路径 --</option>`;
+      pickers.forEach((p) => { p.innerHTML = `<option value="">-- 暂无法读取素材库（节点未在线），可手动填写路径 --</option>`; });
     }
   }
 
@@ -374,7 +377,7 @@
       return;
     }
     tb.innerHTML = state.tasks.map((t) => {
-      const isRunning = t.desired_state === 'running' || ['starting', 'streaming', 'reconnecting'].includes(t.runtime_state);
+      const isRunning = t.desired_state === 'running' || ['starting', 'streaming', 'reconnecting', 'waiting', 'fallback'].includes(t.runtime_state);
       const rate = t.bitrate_kbps > 0
         ? `${t.bitrate_kbps.toFixed(0)} kbps · ${t.fps ? t.fps.toFixed(1) + 'fps' : ''} · ${fmtUptime(t.uptime_sec)}`
         : (t.uptime_sec > 0 ? fmtUptime(t.uptime_sec) : '-');
@@ -384,11 +387,23 @@
       const keyCell = t.has_stream_key
         ? `<span class="mono">${esc(t.stream_key_masked)}</span>`
         : `<span class="badge badge-amber">未填写</span>`;
+      const dySub = t.source_type === 'douyin'
+        ? [
+            t.anchor_name ? `主播: ${t.anchor_name}` : '',
+            t.douyin_quality || 'ORIGIN',
+            t.douyin_record_enabled ? '1h录播' : '',
+            t.douyin_offline_action === 'replay' ? '下播播录播' : (t.douyin_offline_action === 'video' ? '下播播指定视频' : '下播停止'),
+          ].filter(Boolean).join(' · ')
+        : `${t.copy_codec ? '-c copy' : '转码'} ${t.loop_enabled ? '· 循环' : ''}`;
+      const recordHint = t.latest_record_path
+        ? `<div class="muted mono truncate" title="最新录播: ${esc(t.latest_record_path)}">录播: ${esc(t.latest_record_path.split('/').pop())}</div>`
+        : '';
       return `
         <tr>
           <td>
             <strong>${esc(t.name)}</strong>
-            <div class="muted">${t.copy_codec ? '-c copy' : '转码'} ${t.loop_enabled ? '· 循环' : ''}</div>
+            <div class="muted">${esc(dySub)}</div>
+            ${recordHint}
           </td>
           <td>${esc(t.node_name || t.node_id)}</td>
           <td>
@@ -442,13 +457,27 @@
     $('node-pk-field').classList.toggle('hidden', !isPK);
   }
 
+  function syncDouyinOfflineUI() {
+    const act = $('task-douyin-offline').value;
+    $('douyin-fallback-video-wrap').classList.toggle('hidden', act !== 'video');
+  }
+
   function syncTaskSourceUI() {
     const st = $('task-source-type').value;
     const isRemote = st === 'remote_url';
-    $('wrap-loop').classList.toggle('hidden', isRemote);
-    $('btn-check-file').classList.toggle('hidden', isRemote);
+    const isDouyin = st === 'douyin';
+    $('wrap-loop').classList.toggle('hidden', isRemote || isDouyin);
+    $('wrap-read-native').classList.toggle('hidden', isDouyin);
+    $('btn-check-file').classList.toggle('hidden', isRemote || isDouyin);
+    $('btn-probe-douyin').classList.toggle('hidden', !isDouyin);
     $('task-video-picker-wrap').classList.toggle('hidden', st !== 'local_file');
-    if (isRemote) {
+    $('douyin-task-options').classList.toggle('hidden', !isDouyin);
+    if (isDouyin) {
+      $('task-loop').checked = false;
+      $('task-read-native').checked = false;
+      $('task-source-path').placeholder = 'https://live.douyin.com/80017709309 或纯数字房间号';
+      syncDouyinOfflineUI();
+    } else if (isRemote) {
       $('task-loop').checked = false;
       $('task-read-native').checked = false;
       $('task-source-path').placeholder = 'https://example.com/live.m3u8 或 rtmp://...';
@@ -584,6 +613,11 @@
         $('task-read-native').checked = !!t.read_native_rate;
         $('task-auto-recover').checked = !!t.auto_recover;
         $('task-extra-args').value = (t.extra_args || []).join(' ');
+        $('task-douyin-quality').value = t.douyin_quality || 'ORIGIN';
+        $('task-douyin-offline').value = t.douyin_offline_action || 'stop';
+        $('task-douyin-fallback-video').value = t.douyin_fallback_video || '';
+        $('task-douyin-record').checked = t.douyin_record_enabled !== false;
+        $('task-douyin-switch-back').checked = t.douyin_auto_switch_back !== false;
         $('task-key-hint').textContent = t.has_stream_key ? `（留空保持当前 ${t.stream_key_masked} 不变）` : '（尚未设置推流码，启动前请填写）';
       } else {
         $('task-modal-title').textContent = '新建推流任务';
@@ -592,6 +626,11 @@
         $('task-copy').checked = true;
         $('task-read-native').checked = true;
         $('task-auto-recover').checked = true;
+        $('task-douyin-quality').value = 'ORIGIN';
+        $('task-douyin-offline').value = 'stop';
+        $('task-douyin-fallback-video').value = '';
+        $('task-douyin-record').checked = true;
+        $('task-douyin-switch-back').checked = true;
         $('task-key-hint').textContent = '（可先留空占位，开始推流前填写）';
       }
       syncTaskSourceUI();
@@ -837,9 +876,88 @@
 
   $('task-node-id').addEventListener('change', () => loadTaskVideoPicker($('task-node-id').value));
   $('btn-reload-picker').addEventListener('click', () => loadTaskVideoPicker($('task-node-id').value));
+  $('btn-reload-fallback-picker').addEventListener('click', () => loadTaskVideoPicker($('task-node-id').value));
   $('task-video-picker').addEventListener('change', () => {
     const v = $('task-video-picker').value;
     if (v) $('task-source-path').value = v;
+  });
+  $('task-fallback-picker').addEventListener('change', () => {
+    const v = $('task-fallback-picker').value;
+    if (v) $('task-douyin-fallback-video').value = v;
+  });
+  $('task-douyin-offline').addEventListener('change', syncDouyinOfflineUI);
+
+  // 抖音全局设置弹窗
+  $('btn-douyin-settings').addEventListener('click', async () => {
+    $('douyin-settings-error').classList.add('hidden');
+    $('douyin-cookie-input').value = '';
+    $('douyin-cookie-clear').checked = false;
+    try {
+      const cfg = await api('/api/v1/settings/douyin');
+      $('douyin-check-interval').value = cfg.check_interval_sec || 60;
+      $('douyin-cookie-hint').textContent = cfg.has_cookie
+        ? `（当前已保存 ${cfg.cookie_masked}）`
+        : '（当前未配置）';
+      openModal('douyin-settings-modal');
+    } catch (e) {
+      toast(`加载抖音设置失败：${e.message}`, 'err');
+    }
+  });
+
+  $('douyin-settings-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    $('douyin-settings-error').classList.add('hidden');
+    try {
+      await api('/api/v1/settings/douyin', {
+        method: 'PUT',
+        body: JSON.stringify({
+          cookie: $('douyin-cookie-input').value.trim(),
+          clear_cookie: $('douyin-cookie-clear').checked,
+          check_interval_sec: parseInt($('douyin-check-interval').value, 10) || 60,
+        }),
+      });
+      toast('抖音全局设置已保存');
+      closeModal('douyin-settings-modal');
+    } catch (err) {
+      $('douyin-settings-error').textContent = err.message;
+      $('douyin-settings-error').classList.remove('hidden');
+    }
+  });
+
+  // VPS 端实时检测抖音直播间
+  $('btn-probe-douyin').addEventListener('click', async () => {
+    const nodeID = $('task-node-id').value;
+    const roomURL = $('task-source-path').value.trim();
+    const quality = $('task-douyin-quality').value;
+    const box = $('file-check-result');
+    if (!nodeID || !roomURL) {
+      box.textContent = '请先选择目标 VPS 并填写抖音直播间链接';
+      box.classList.remove('hidden');
+      return;
+    }
+    box.textContent = '正在由目标 VPS 探测抖音直播间...';
+    box.classList.remove('hidden');
+    try {
+      const r = await api(`/api/v1/nodes/${nodeID}/douyin/probe`, {
+        method: 'POST',
+        body: JSON.stringify({ url: roomURL, quality }),
+      });
+      if (r.error) {
+        const hint = r.rate_limited ? '（建议点击顶部“抖音设置”配置 Cookie）' : '';
+        box.innerHTML = `<span class="text-red">探测失败：${esc(r.error)}${hint}</span>`;
+        return;
+      }
+      if (r.anchor_name && !$('task-name').value.trim()) {
+        $('task-name').value = `抖音转播 - ${r.anchor_name}`;
+      }
+      if (r.is_live) {
+        box.innerHTML = `<span class="text-green">✓ 正在直播 · 主播：${esc(r.anchor_name || '-')} · 标题：${esc(r.room_title || '-')} · 流：${esc((r.stream_type || '').toUpperCase())} (${esc(r.quality)})</span>`;
+      } else {
+        box.innerHTML = `<span class="text-amber">● 当前未开播 · 主播：${esc(r.anchor_name || '-')} · 房间号：${esc(r.room_id)}</span>`;
+      }
+    } catch (err) {
+      box.innerHTML = `<span class="text-red">VPS 探测异常：${esc(err.message)}（请确认该节点已重新部署最新版 stream-agent）</span>`;
+    }
   });
 
   document.querySelectorAll('[data-close-modal]').forEach((btn) => {
@@ -954,6 +1072,11 @@
       read_native_rate: $('task-read-native').checked,
       auto_recover: $('task-auto-recover').checked,
       extra_args: extraRaw ? extraRaw.split(/\s+/) : [],
+      douyin_quality: $('task-douyin-quality').value,
+      douyin_record_enabled: $('task-douyin-record').checked,
+      douyin_offline_action: $('task-douyin-offline').value,
+      douyin_fallback_video: $('task-douyin-fallback-video').value.trim(),
+      douyin_auto_switch_back: $('task-douyin-switch-back').checked,
     };
     try {
       const res = id

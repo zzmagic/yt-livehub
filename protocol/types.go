@@ -38,22 +38,57 @@ type TaskSpec struct {
 	CopyCodec      bool       `json:"copy_codec"`
 	ReadNativeRate bool       `json:"read_native_rate"`
 	ExtraArgs      []string   `json:"extra_args,omitempty"`
+
+	// 抖音转播专属参数（仅 SourceType == douyin 时使用）。
+	DouyinQuality          string        `json:"douyin_quality,omitempty"`
+	DouyinCookie           string        `json:"douyin_cookie,omitempty"`
+	DouyinRecordEnabled    bool          `json:"douyin_record_enabled,omitempty"`
+	DouyinOfflineAction    OfflineAction `json:"douyin_offline_action,omitempty"`
+	DouyinFallbackVideo    string        `json:"douyin_fallback_video,omitempty"`
+	DouyinAutoSwitchBack   bool          `json:"douyin_auto_switch_back,omitempty"`
+	DouyinCheckIntervalSec int           `json:"douyin_check_interval_sec,omitempty"`
+	RecordOutputDir        string        `json:"record_output_dir,omitempty"`
+	ExistingRecordPath     string        `json:"existing_record_path,omitempty"`
 }
 
 // TaskStatus 是 stream-agent 维护并返回的单个任务运行态。
 type TaskStatus struct {
-	TaskID         string    `json:"task_id"`
-	State          TaskState `json:"state"`
-	PID            int       `json:"pid,omitempty"`
-	ReconnectCount int       `json:"reconnect_count"`
-	BitrateKbps    float64   `json:"bitrate_kbps,omitempty"`
-	FPS            float64   `json:"fps,omitempty"`
-	Speed          string    `json:"speed,omitempty"`
-	UptimeSec      int64     `json:"uptime_sec,omitempty"`
-	LastError      string    `json:"last_error,omitempty"`
-	RecentLogs     string    `json:"recent_logs,omitempty"`
-	StartedAt      *time.Time `json:"started_at,omitempty"`
-	UpdatedAt      time.Time `json:"updated_at"`
+	TaskID           string     `json:"task_id"`
+	State            TaskState  `json:"state"`
+	Mode             string     `json:"mode,omitempty"` // "", "live", "fallback_replay", "fallback_video", "offline_stopped"
+	PID              int        `json:"pid,omitempty"`
+	ReconnectCount   int        `json:"reconnect_count"`
+	BitrateKbps      float64    `json:"bitrate_kbps,omitempty"`
+	FPS              float64    `json:"fps,omitempty"`
+	Speed            string     `json:"speed,omitempty"`
+	UptimeSec        int64      `json:"uptime_sec,omitempty"`
+	AnchorName       string     `json:"anchor_name,omitempty"`
+	RoomTitle        string     `json:"room_title,omitempty"`
+	LatestRecordPath string     `json:"latest_record_path,omitempty"`
+	LastError        string     `json:"last_error,omitempty"`
+	RecentLogs       string     `json:"recent_logs,omitempty"`
+	StartedAt        *time.Time `json:"started_at,omitempty"`
+	UpdatedAt        time.Time  `json:"updated_at"`
+}
+
+// DouyinProbeRequest 请求检测抖音直播间状态与拉流可用性。
+type DouyinProbeRequest struct {
+	URL     string `json:"url"`
+	Quality string `json:"quality,omitempty"`
+	Cookie  string `json:"cookie,omitempty"`
+}
+
+// DouyinProbeResponse 返回抖音直播间解析结果。
+type DouyinProbeResponse struct {
+	RoomID      string `json:"room_id"`
+	AnchorName  string `json:"anchor_name"`
+	RoomTitle   string `json:"room_title"`
+	IsLive      bool   `json:"is_live"`
+	Quality     string `json:"quality"`
+	StreamType  string `json:"stream_type,omitempty"` // flv | hls
+	HasStream   bool   `json:"has_stream"`
+	RateLimited bool   `json:"rate_limited,omitempty"`
+	Error       string `json:"error,omitempty"`
 }
 
 // FileCheckRequest 请求 stream-agent 检查本地片源文件。

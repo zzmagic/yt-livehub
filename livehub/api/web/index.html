@@ -41,6 +41,7 @@
         <button class="tab" data-tab="events">事件日志</button>
       </nav>
       <div class="topbar-right">
+        <button id="btn-douyin-settings" class="btn btn-ghost btn-sm">抖音设置</button>
         <label class="auto-refresh">
           <input id="auto-refresh-toggle" type="checkbox" checked>
           <span>5s 自动刷新</span>
@@ -314,6 +315,7 @@
             <span>片源类型</span>
             <select id="task-source-type">
               <option value="local_file">VPS 本地视频文件 (local_file)</option>
+              <option value="douyin">抖音直播转播 (douyin)</option>
               <option value="playlist">FFmpeg concat 播放列表 (playlist)</option>
               <option value="remote_url">远程拉流 URL (remote_url)</option>
             </select>
@@ -335,9 +337,57 @@
           <div class="input-with-btn">
             <input id="task-source-path" required placeholder="/opt/yt-livehub/videos/loop.mp4">
             <button type="button" id="btn-check-file" class="btn btn-ghost btn-sm">检测远端文件</button>
+            <button type="button" id="btn-probe-douyin" class="btn btn-ghost btn-sm hidden">VPS 检测直播间</button>
           </div>
           <div id="file-check-result" class="helper-box hidden"></div>
         </label>
+
+        <!-- 抖音转播专属设置区 -->
+        <div id="douyin-task-options" class="sub-card hidden" style="margin-bottom:12px">
+          <div class="form-grid">
+            <label class="field">
+              <span>拉流清晰度</span>
+              <select id="task-douyin-quality">
+                <option value="ORIGIN">原画 (ORIGIN)</option>
+                <option value="FULL_HD1">超清 (FULL_HD1)</option>
+                <option value="HD1">高清 (HD1)</option>
+                <option value="SD2">标清 (SD2)</option>
+                <option value="SD1">流畅 (SD1)</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>主播下播后动作</span>
+              <select id="task-douyin-offline">
+                <option value="stop">直接停止任务（适合首次直播先存录播）</option>
+                <option value="replay">自动用最近 1 小时录播循环推流</option>
+                <option value="video">自动用指定的 VPS 视频循环推流</option>
+              </select>
+            </label>
+          </div>
+
+          <div id="douyin-fallback-video-wrap" class="field hidden">
+            <span>指定下播垫播视频（VPS 路径）</span>
+            <div class="input-with-btn" style="margin-bottom:6px">
+              <select id="task-fallback-picker">
+                <option value="">-- 从目标 VPS 素材库选择视频 --</option>
+              </select>
+              <button type="button" id="btn-reload-fallback-picker" class="btn btn-ghost btn-sm">刷新素材</button>
+            </div>
+            <input id="task-douyin-fallback-video" type="text" placeholder="/opt/yt-livehub/videos/fallback.mp4">
+          </div>
+
+          <div class="checkbox-row" style="margin-bottom:0">
+            <label class="checkbox">
+              <input id="task-douyin-record" type="checkbox" checked>
+              <span>边推边保存最近 1 小时录播（自动删旧，存于 VPS 素材库）</span>
+            </label>
+            <label class="checkbox">
+              <input id="task-douyin-switch-back" type="checkbox" checked>
+              <span>垫播期间主播重新开播自动切回抖音直播</span>
+            </label>
+          </div>
+          <p class="muted" style="font-size:12px;margin-top:6px">提示：若某直播间原画为 HEVC 导致 -c copy 异常，切到“超清/高清”通常即可零转码稳定推流。</p>
+        </div>
 
         <label class="field">
           <span>YouTube 推流码 (Stream Key) <small id="task-key-hint" class="muted">可先留空占位，开始推流前填写</small></span>
@@ -353,7 +403,7 @@
             <input id="task-copy" type="checkbox" checked>
             <span>零转码直推 (-c copy，1C1G 强烈推荐)</span>
           </label>
-          <label class="checkbox">
+          <label class="checkbox" id="wrap-read-native">
             <input id="task-read-native" type="checkbox" checked>
             <span>按原生帧率限速 (-re)</span>
           </label>
@@ -373,6 +423,38 @@
         <div class="modal-footer">
           <button type="button" class="btn btn-ghost" data-close-modal="task-modal">取消</button>
           <button type="submit" class="btn btn-primary">保存任务</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- 抖音全局设置弹窗 -->
+  <div id="douyin-settings-modal" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="modal-header">
+        <h3>抖音转播全局设置</h3>
+        <button class="btn-icon" data-close-modal="douyin-settings-modal">&times;</button>
+      </div>
+      <form id="douyin-settings-form">
+        <p class="muted" style="margin-bottom:12px">默认由 VPS 端自动获取 ttwid 解析抖音直播间；如海外 VPS 遇到 HTTP 444 风控，可在此填入浏览器登录后的抖音 Cookie（AES-256-GCM 加密保存在控制端，不落 VPS 磁盘）。</p>
+        <label class="field">
+          <span>全局抖音 Cookie（可选）<small id="douyin-cookie-hint" class="muted"></small></span>
+          <textarea id="douyin-cookie-input" rows="3" placeholder="留空表示保持原值不变；如遇 444 可从浏览器 live.douyin.com 复制 Cookie 粘贴至此"></textarea>
+        </label>
+        <div class="checkbox-row" style="margin-top:0">
+          <label class="checkbox">
+            <input id="douyin-cookie-clear" type="checkbox">
+            <span>清空已保存的 Cookie</span>
+          </label>
+        </div>
+        <label class="field">
+          <span>垫播期间重新开播检测间隔（秒，建议 60）</span>
+          <input id="douyin-check-interval" type="number" min="15" max="3600" value="60">
+        </label>
+        <div id="douyin-settings-error" class="alert alert-error hidden"></div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost" data-close-modal="douyin-settings-modal">取消</button>
+          <button type="submit" class="btn btn-primary">保存设置</button>
         </div>
       </form>
     </div>

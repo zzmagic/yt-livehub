@@ -88,6 +88,10 @@ func (m *mockAgentAPI) CheckFile(_ context.Context, _ store.NodeSecrets, _ strin
 	return &protocol.FileCheckResponse{Exists: true, Readable: true}, nil
 }
 
+func (m *mockAgentAPI) ProbeDouyin(_ context.Context, _ store.NodeSecrets, _ protocol.DouyinProbeRequest) (*protocol.DouyinProbeResponse, error) {
+	return &protocol.DouyinProbeResponse{RoomID: "12345", IsLive: true, HasStream: true}, nil
+}
+
 func newTestService(t *testing.T) (*Service, *store.Store, *mockAgentAPI) {
 	t.Helper()
 	key, _, _ := store.LoadOrCreateMasterKey("", filepath.Join(t.TempDir(), "master.key"))

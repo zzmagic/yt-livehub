@@ -45,7 +45,11 @@ func Start(ctx context.Context, ffmpegPath string, spec protocol.TaskSpec, onPro
 	if err != nil {
 		return nil, err
 	}
+	return StartWithArgs(ctx, ffmpegPath, args, spec.StreamKey, onProgress)
+}
 
+// StartWithArgs 使用已构造好的参数切片启动 FFmpeg 子进程（供抖音 tee 边推边录等模式复用）。
+func StartWithArgs(ctx context.Context, ffmpegPath string, args []string, streamKey string, onProgress func(Progress)) (*Process, error) {
 	cmd := exec.CommandContext(ctx, ResolveBinary(ffmpegPath), args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
@@ -64,7 +68,7 @@ func Start(ctx context.Context, ffmpegPath string, spec protocol.TaskSpec, onPro
 
 	proc := &Process{
 		cmd:       cmd,
-		streamKey: spec.StreamKey,
+		streamKey: streamKey,
 		stderrBuf: NewRingBuffer(4096),
 		doneCh:    make(chan struct{}),
 	}

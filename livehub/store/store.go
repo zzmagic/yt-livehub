@@ -15,6 +15,7 @@ import (
 	_ "modernc.org/sqlite"
 
 	"yt-livehub/protocol"
+	"yt-livehub/protocol/douyin"
 )
 
 const maxEventLogs = 5000
@@ -84,29 +85,35 @@ type NodeInput struct {
 
 // Task 表示脱敏后的推流任务配置与持久化状态。
 type Task struct {
-	ID              string                `json:"id"`
-	Name            string                `json:"name"`
-	NodeID          string                `json:"node_id"`
-	NodeName        string                `json:"node_name,omitempty"`
-	SourceType      protocol.SourceType   `json:"source_type"`
-	SourcePath      string                `json:"source_path"`
-	RTMPURL         string                `json:"rtmp_url"`
-	HasStreamKey    bool                  `json:"has_stream_key"`
-	StreamKeyMasked string                `json:"stream_key_masked"`
-	StreamKeyHash   string                `json:"-"`
-	LoopEnabled     bool                  `json:"loop_enabled"`
-	CopyCodec       bool                  `json:"copy_codec"`
-	ReadNativeRate  bool                  `json:"read_native_rate"`
-	ExtraArgs       []string              `json:"extra_args"`
-	AutoRecover     bool                  `json:"auto_recover"`
-	DesiredState    protocol.DesiredState `json:"desired_state"`
-	RuntimeState    protocol.TaskState    `json:"runtime_state"`
-	ReconnectCount  int                   `json:"reconnect_count"`
-	LastError       string                `json:"last_error,omitempty"`
-	StartedAt       *time.Time            `json:"started_at,omitempty"`
-	LastStateAt     *time.Time            `json:"last_state_at,omitempty"`
-	CreatedAt       time.Time             `json:"created_at"`
-	UpdatedAt       time.Time             `json:"updated_at"`
+	ID                   string                 `json:"id"`
+	Name                 string                 `json:"name"`
+	NodeID               string                 `json:"node_id"`
+	NodeName             string                 `json:"node_name,omitempty"`
+	SourceType           protocol.SourceType    `json:"source_type"`
+	SourcePath           string                 `json:"source_path"`
+	RTMPURL              string                 `json:"rtmp_url"`
+	HasStreamKey         bool                   `json:"has_stream_key"`
+	StreamKeyMasked      string                 `json:"stream_key_masked"`
+	StreamKeyHash        string                 `json:"-"`
+	LoopEnabled          bool                   `json:"loop_enabled"`
+	CopyCodec            bool                   `json:"copy_codec"`
+	ReadNativeRate       bool                   `json:"read_native_rate"`
+	ExtraArgs            []string               `json:"extra_args"`
+	AutoRecover          bool                   `json:"auto_recover"`
+	DouyinQuality        string                 `json:"douyin_quality"`
+	DouyinRecordEnabled  bool                   `json:"douyin_record_enabled"`
+	DouyinOfflineAction  protocol.OfflineAction `json:"douyin_offline_action"`
+	DouyinFallbackVideo  string                 `json:"douyin_fallback_video"`
+	DouyinAutoSwitchBack bool                   `json:"douyin_auto_switch_back"`
+	LatestRecordPath     string                 `json:"latest_record_path,omitempty"`
+	DesiredState         protocol.DesiredState  `json:"desired_state"`
+	RuntimeState         protocol.TaskState     `json:"runtime_state"`
+	ReconnectCount       int                    `json:"reconnect_count"`
+	LastError            string                 `json:"last_error,omitempty"`
+	StartedAt            *time.Time             `json:"started_at,omitempty"`
+	LastStateAt          *time.Time             `json:"last_state_at,omitempty"`
+	CreatedAt            time.Time              `json:"created_at"`
+	UpdatedAt            time.Time              `json:"updated_at"`
 }
 
 // TaskSecret 包含解密后的 Stream Key，仅供向 stream-agent 下发启动指令使用。
@@ -117,17 +124,35 @@ type TaskSecret struct {
 
 // TaskInput 用于新增或编辑推流任务；编辑时 StreamKey 留空表示保持原值不变。
 type TaskInput struct {
-	Name           string              `json:"name"`
-	NodeID         string              `json:"node_id"`
-	SourceType     protocol.SourceType `json:"source_type"`
-	SourcePath     string              `json:"source_path"`
-	RTMPURL        string              `json:"rtmp_url"`
-	StreamKey      string              `json:"stream_key"`
-	LoopEnabled    bool                `json:"loop_enabled"`
-	CopyCodec      bool                `json:"copy_codec"`
-	ReadNativeRate bool                `json:"read_native_rate"`
-	ExtraArgs      []string            `json:"extra_args"`
-	AutoRecover    bool                `json:"auto_recover"`
+	Name                 string                 `json:"name"`
+	NodeID               string                 `json:"node_id"`
+	SourceType           protocol.SourceType    `json:"source_type"`
+	SourcePath           string                 `json:"source_path"`
+	RTMPURL              string                 `json:"rtmp_url"`
+	StreamKey            string                 `json:"stream_key"`
+	LoopEnabled          bool                   `json:"loop_enabled"`
+	CopyCodec            bool                   `json:"copy_codec"`
+	ReadNativeRate       bool                   `json:"read_native_rate"`
+	ExtraArgs            []string               `json:"extra_args"`
+	AutoRecover          bool                   `json:"auto_recover"`
+	DouyinQuality        string                 `json:"douyin_quality"`
+	DouyinRecordEnabled  bool                   `json:"douyin_record_enabled"`
+	DouyinOfflineAction  protocol.OfflineAction `json:"douyin_offline_action"`
+	DouyinFallbackVideo  string                 `json:"douyin_fallback_video"`
+	DouyinAutoSwitchBack bool                   `json:"douyin_auto_switch_back"`
+}
+
+// DouyinSettings 是脱敏后的全局抖音配置。
+type DouyinSettings struct {
+	HasCookie        bool   `json:"has_cookie"`
+	CookieMasked     string `json:"cookie_masked"`
+	CheckIntervalSec int    `json:"check_interval_sec"`
+}
+
+// DouyinSettingsSecrets 包含解密后的全局抖音 Cookie，仅供下发给 VPS 内存使用。
+type DouyinSettingsSecrets struct {
+	DouyinSettings
+	Cookie string
 }
 
 // EventLog 表示轻量运维事件记录。
@@ -273,7 +298,107 @@ func (s *Store) migrate() error {
 			return fmt.Errorf("migrate failed: %w", err)
 		}
 	}
+
+	// 增量列迁移：无损兼容老版本 livehub.db，新增抖音转播与滚动录播配置字段。
+	addCols := []struct {
+		name string
+		ddl  string
+	}{
+		{"douyin_quality", "ALTER TABLE stream_tasks ADD COLUMN douyin_quality TEXT NOT NULL DEFAULT 'ORIGIN';"},
+		{"douyin_record_enabled", "ALTER TABLE stream_tasks ADD COLUMN douyin_record_enabled INTEGER NOT NULL DEFAULT 1;"},
+		{"douyin_offline_action", "ALTER TABLE stream_tasks ADD COLUMN douyin_offline_action TEXT NOT NULL DEFAULT 'stop';"},
+		{"douyin_fallback_video", "ALTER TABLE stream_tasks ADD COLUMN douyin_fallback_video TEXT NOT NULL DEFAULT '';"},
+		{"douyin_auto_switch_back", "ALTER TABLE stream_tasks ADD COLUMN douyin_auto_switch_back INTEGER NOT NULL DEFAULT 1;"},
+		{"latest_record_path", "ALTER TABLE stream_tasks ADD COLUMN latest_record_path TEXT NOT NULL DEFAULT '';"},
+	}
+	existingCols, err := s.tableColumns("stream_tasks")
+	if err != nil {
+		return err
+	}
+	for _, col := range addCols {
+		if !existingCols[col.name] {
+			if _, err := s.db.Exec(col.ddl); err != nil {
+				return fmt.Errorf("add column %s: %w", col.name, err)
+			}
+		}
+	}
 	return nil
+}
+
+func (s *Store) tableColumns(table string) (map[string]bool, error) {
+	rows, err := s.db.Query(fmt.Sprintf("PRAGMA table_info(%s);", table))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	cols := make(map[string]bool)
+	for rows.Next() {
+		var (
+			cid        int
+			name, ctyp string
+			notnull    int
+			dflt       sql.NullString
+			pk         int
+		)
+		if err := rows.Scan(&cid, &name, &ctyp, &notnull, &dflt, &pk); err != nil {
+			return nil, err
+		}
+		cols[name] = true
+	}
+	return cols, rows.Err()
+}
+
+// GetDouyinSettingsSecrets 读取全局抖音配置（含解密后的 Cookie）。
+func (s *Store) GetDouyinSettingsSecrets(ctx context.Context) (DouyinSettingsSecrets, error) {
+	out := DouyinSettingsSecrets{
+		DouyinSettings: DouyinSettings{
+			CheckIntervalSec: 60,
+		},
+	}
+	if enc, err := s.GetSetting(ctx, "douyin_cookie_enc"); err == nil && enc != "" {
+		plain, decErr := s.cipher.Decrypt(enc)
+		if decErr != nil {
+			return out, fmt.Errorf("decrypt douyin cookie: %w", decErr)
+		}
+		out.Cookie = plain
+		out.HasCookie = plain != ""
+		out.CookieMasked = protocol.MaskStreamKey(plain)
+	}
+	if secStr, err := s.GetSetting(ctx, "douyin_check_interval_sec"); err == nil && secStr != "" {
+		var sec int
+		if _, scanErr := fmt.Sscanf(secStr, "%d", &sec); scanErr == nil && sec >= 15 {
+			out.CheckIntervalSec = sec
+		}
+	}
+	return out, nil
+}
+
+// SaveDouyinSettings 保存全局抖音配置（cookie 加密存储；留空且 clearCookie=false 保持原值不变）。
+func (s *Store) SaveDouyinSettings(ctx context.Context, cookie string, clearCookie bool, checkIntervalSec int) (DouyinSettings, error) {
+	if checkIntervalSec < 15 {
+		checkIntervalSec = 60
+	}
+	if clearCookie {
+		if err := s.SetSetting(ctx, "douyin_cookie_enc", ""); err != nil {
+			return DouyinSettings{}, err
+		}
+	} else if trimmed := strings.TrimSpace(cookie); trimmed != "" {
+		enc, err := s.cipher.Encrypt(trimmed)
+		if err != nil {
+			return DouyinSettings{}, err
+		}
+		if err := s.SetSetting(ctx, "douyin_cookie_enc", enc); err != nil {
+			return DouyinSettings{}, err
+		}
+	}
+	if err := s.SetSetting(ctx, "douyin_check_interval_sec", fmt.Sprintf("%d", checkIntervalSec)); err != nil {
+		return DouyinSettings{}, err
+	}
+	sec, err := s.GetDouyinSettingsSecrets(ctx)
+	if err != nil {
+		return DouyinSettings{}, err
+	}
+	return sec.DouyinSettings, nil
 }
 
 // GetSetting 读取 settings 表配置项。
@@ -586,12 +711,14 @@ func (s *Store) CreateTask(ctx context.Context, in TaskInput) (Task, error) {
 			id, name, node_id, source_type, source_path, rtmp_url,
 			stream_key_enc, stream_key_hash, stream_key_masked,
 			loop_enabled, copy_codec, read_native_rate, extra_args_json, auto_recover,
+			douyin_quality, douyin_record_enabled, douyin_offline_action, douyin_fallback_video, douyin_auto_switch_back,
 			desired_state, runtime_state, reconnect_count, last_error, created_at, updated_at
-		) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, '', ?, ?)
+		) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, '', ?, ?)
 	`, id, in.Name, in.NodeID, string(in.SourceType), in.SourcePath, in.RTMPURL,
 		keyEnc, keyHash, keyMasked,
 		boolToInt(in.LoopEnabled), boolToInt(in.CopyCodec), boolToInt(in.ReadNativeRate),
 		string(extraJSON), boolToInt(in.AutoRecover),
+		in.DouyinQuality, boolToInt(in.DouyinRecordEnabled), string(in.DouyinOfflineAction), in.DouyinFallbackVideo, boolToInt(in.DouyinAutoSwitchBack),
 		string(protocol.DesiredStateStopped), string(protocol.TaskStateIdle), nowStr, nowStr)
 	if err != nil {
 		return Task{}, err
@@ -631,12 +758,16 @@ func (s *Store) UpdateTask(ctx context.Context, id string, in TaskInput) (Task, 
 			name = ?, node_id = ?, source_type = ?, source_path = ?, rtmp_url = ?,
 			stream_key_enc = ?, stream_key_hash = ?, stream_key_masked = ?,
 			loop_enabled = ?, copy_codec = ?, read_native_rate = ?, extra_args_json = ?,
-			auto_recover = ?, updated_at = ?
+			auto_recover = ?,
+			douyin_quality = ?, douyin_record_enabled = ?, douyin_offline_action = ?, douyin_fallback_video = ?, douyin_auto_switch_back = ?,
+			updated_at = ?
 		WHERE id = ?
 	`, in.Name, in.NodeID, string(in.SourceType), in.SourcePath, in.RTMPURL,
 		keyEnc, keyHash, keyMasked,
 		boolToInt(in.LoopEnabled), boolToInt(in.CopyCodec), boolToInt(in.ReadNativeRate),
-		string(extraJSON), boolToInt(in.AutoRecover), nowStr, id)
+		string(extraJSON), boolToInt(in.AutoRecover),
+		in.DouyinQuality, boolToInt(in.DouyinRecordEnabled), string(in.DouyinOfflineAction), in.DouyinFallbackVideo, boolToInt(in.DouyinAutoSwitchBack),
+		nowStr, id)
 	if err != nil {
 		return Task{}, err
 	}
@@ -721,6 +852,13 @@ func (s *Store) UpdateTaskRuntime(ctx context.Context, id string, runtimeState p
 			started_at = ?, last_state_at = ?, updated_at = ?
 		WHERE id = ?
 	`, string(runtimeState), reconnectCount, lastError, startedStr, nowStr, nowStr, id)
+	return err
+}
+
+// UpdateTaskLatestRecord 持久化抖音任务最新保存的 1 小时录播路径。
+func (s *Store) UpdateTaskLatestRecord(ctx context.Context, id, recordPath string) error {
+	nowStr := time.Now().UTC().Format(time.RFC3339Nano)
+	_, err := s.db.ExecContext(ctx, `UPDATE stream_tasks SET latest_record_path = ?, updated_at = ? WHERE id = ?`, recordPath, nowStr, id)
 	return err
 }
 
@@ -886,6 +1024,7 @@ const taskSelectCols = `
 	t.source_type, t.source_path, t.rtmp_url,
 	t.stream_key_enc, t.stream_key_hash, t.stream_key_masked,
 	t.loop_enabled, t.copy_codec, t.read_native_rate, t.extra_args_json, t.auto_recover,
+	t.douyin_quality, t.douyin_record_enabled, t.douyin_offline_action, t.douyin_fallback_video, t.douyin_auto_switch_back, t.latest_record_path,
 	t.desired_state, t.runtime_state, t.reconnect_count, t.last_error,
 	t.started_at, t.last_state_at, t.created_at, t.updated_at
 `
@@ -941,8 +1080,9 @@ func (s *Store) scanTaskSecret(sc scanner, decryptKey bool) (TaskSecret, error) 
 	var (
 		out                                         TaskSecret
 		sourceType, desired, runtimeState           string
-		keyEnc, extraJSON                           string
+		keyEnc, extraJSON, offlineAction            string
 		loopInt, copyInt, readNativeInt, recoverInt int
+		dyRecInt, dySwitchInt                       int
 		startedAt, lastStateAt                      sql.NullString
 		createdStr, updatedStr                      string
 	)
@@ -951,6 +1091,7 @@ func (s *Store) scanTaskSecret(sc scanner, decryptKey bool) (TaskSecret, error) 
 		&sourceType, &out.SourcePath, &out.RTMPURL,
 		&keyEnc, &out.StreamKeyHash, &out.StreamKeyMasked,
 		&loopInt, &copyInt, &readNativeInt, &extraJSON, &recoverInt,
+		&out.DouyinQuality, &dyRecInt, &offlineAction, &out.DouyinFallbackVideo, &dySwitchInt, &out.LatestRecordPath,
 		&desired, &runtimeState, &out.ReconnectCount, &out.LastError,
 		&startedAt, &lastStateAt, &createdStr, &updatedStr,
 	)
@@ -969,6 +1110,10 @@ func (s *Store) scanTaskSecret(sc scanner, decryptKey bool) (TaskSecret, error) 
 	out.CopyCodec = copyInt != 0
 	out.ReadNativeRate = readNativeInt != 0
 	out.AutoRecover = recoverInt != 0
+	out.DouyinQuality = douyin.NormalizeQuality(out.DouyinQuality)
+	out.DouyinRecordEnabled = dyRecInt != 0
+	out.DouyinOfflineAction = protocol.NormalizeOfflineAction(protocol.OfflineAction(offlineAction))
+	out.DouyinAutoSwitchBack = dySwitchInt != 0
 	_ = json.Unmarshal([]byte(extraJSON), &out.ExtraArgs)
 	if out.ExtraArgs == nil {
 		out.ExtraArgs = []string{}
@@ -1021,9 +1166,15 @@ func normalizeTaskInput(in TaskInput) TaskInput {
 	if in.SourceType == "" {
 		in.SourceType = protocol.SourceTypeLocalFile
 	}
-	if in.SourceType == protocol.SourceTypeRemoteURL {
+	if in.SourceType == protocol.SourceTypeRemoteURL || in.SourceType == protocol.SourceTypeDouyin {
 		in.LoopEnabled = false
+		if in.SourceType == protocol.SourceTypeDouyin {
+			in.ReadNativeRate = false
+		}
 	}
+	in.DouyinQuality = douyin.NormalizeQuality(in.DouyinQuality)
+	in.DouyinOfflineAction = protocol.NormalizeOfflineAction(in.DouyinOfflineAction)
+	in.DouyinFallbackVideo = strings.TrimSpace(in.DouyinFallbackVideo)
 	if in.ExtraArgs == nil {
 		in.ExtraArgs = []string{}
 	}
@@ -1042,6 +1193,14 @@ func validateTaskInput(in TaskInput) error {
 	}
 	if in.SourcePath == "" {
 		return errors.New("source_path is required")
+	}
+	if in.SourceType == protocol.SourceTypeDouyin {
+		if _, err := douyin.ExtractRoomID(in.SourcePath); err != nil {
+			return err
+		}
+		if in.DouyinOfflineAction == protocol.OfflineActionVideo && in.DouyinFallbackVideo == "" {
+			return errors.New("下播策略为指定 VPS 视频时，必须选择或填写垫播视频路径")
+		}
 	}
 	if in.RTMPURL == "" {
 		return errors.New("rtmp_url is required")

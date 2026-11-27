@@ -56,6 +56,8 @@ func (s *Server) routes() {
 	// 总览与日志。
 	s.mux.HandleFunc("GET /api/v1/overview", s.requireAuth(s.handleOverview))
 	s.mux.HandleFunc("GET /api/v1/events", s.requireAuth(s.handleListEvents))
+	s.mux.HandleFunc("GET /api/v1/settings/douyin", s.requireAuth(s.handleGetDouyinSettings))
+	s.mux.HandleFunc("PUT /api/v1/settings/douyin", s.requireAuth(s.handleUpdateDouyinSettings))
 
 	// VPS 节点管理。
 	s.mux.HandleFunc("GET /api/v1/nodes", s.requireAuth(s.handleListNodes))
@@ -67,6 +69,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/nodes/{id}/reset-host-key", s.requireAuth(s.handleResetHostKey))
 	s.mux.HandleFunc("POST /api/v1/nodes/{id}/deploy", s.requireAuth(s.handleDeployNode))
 	s.mux.HandleFunc("POST /api/v1/nodes/{id}/check-file", s.requireAuth(s.handleCheckNodeFile))
+	s.mux.HandleFunc("POST /api/v1/nodes/{id}/douyin/probe", s.requireAuth(s.handleProbeNodeDouyin))
 	s.mux.HandleFunc("GET /api/v1/nodes/{id}/videos", s.requireAuth(s.handleListNodeVideos))
 	s.mux.HandleFunc("PUT /api/v1/nodes/{id}/videos/upload", s.requireAuth(s.handleUploadNodeVideo))
 	s.mux.HandleFunc("POST /api/v1/nodes/{id}/videos/download", s.requireAuth(s.handleDownloadNodeVideo))
@@ -82,11 +85,15 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/tasks/{id}/start", s.requireAuth(s.handleStartTask))
 	s.mux.HandleFunc("POST /api/v1/tasks/{id}/stop", s.requireAuth(s.handleStopTask))
 
-	// 内嵌静态管理页。
+	// 内嵌静态管理页（禁用浏览器缓存，防止重编后读到旧版页面与脚本）。
 	sub, err := fs.Sub(webAssets, "web")
 	if err == nil {
 		fileServer := http.FileServer(http.FS(sub))
-		s.mux.Handle("/", fileServer)
+		s.mux.Handle("/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
+			w.Header().Set("Pragma", "no-cache")
+			fileServer.ServeHTTP(w, r)
+		}))
 	}
 }
 
@@ -309,6 +316,47 @@ func (s *Server) handleCheckNodeFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp, err := s.svc.CheckNodeFile(r.Context(), r.PathValue("id"), req.Path)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, protocol.ErrorResponse{Error: err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleGetDouyinSettings(w http.ResponseWriter, r *http.Request) {
+	cfg, err := s.svc.GetDouyinSettings(r.Context())
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, cfg)
+}
+
+func (s *Server) handleUpdateDouyinSettings(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Cookie           string `json:"cookie"`
+		ClearCookie      bool   `json:"clear_cookie"`
+		CheckIntervalSec int    `json:"check_interval_sec"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, protocol.ErrorResponse{Error: err.Error()})
+		return
+	}
+	cfg, err := s.svc.UpdateDouyinSettings(r.Context(), req.Cookie, req.ClearCookie, req.CheckIntervalSec)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, cfg)
+}
+
+func (s *Server) handleProbeNodeDouyin(w http.ResponseWriter, r *http.Request) {
+	var req protocol.DouyinProbeRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, protocol.ErrorResponse{Error: err.Error()})
+		return
+	}
+	resp, err := s.svc.ProbeDouyinOnNode(r.Context(), r.PathValue("id"), req)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, protocol.ErrorResponse{Error: err.Error()})
 		return

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"yt-livehub/protocol"
+	"yt-livehub/protocol/douyin"
 	"yt-livehub/stream-agent/ffmpeg"
 	"yt-livehub/stream-agent/metrics"
 	"yt-livehub/stream-agent/supervisor"
@@ -24,6 +25,7 @@ type Server struct {
 	startedAt     time.Time
 	manager       *supervisor.Manager
 	collector     *metrics.Collector
+	douyinParser  *douyin.Parser
 	logger        *slog.Logger
 	mux           *http.ServeMux
 }
@@ -41,6 +43,7 @@ func New(token, ffmpegPath string, mgr *supervisor.Manager, logger *slog.Logger)
 		startedAt:     time.Now(),
 		manager:       mgr,
 		collector:     metrics.NewCollector(),
+		douyinParser:  douyin.NewParser(),
 		logger:        logger,
 		mux:           http.NewServeMux(),
 	}
@@ -55,6 +58,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/tasks/{id}/start", s.handleStartTask)
 	s.mux.HandleFunc("POST /api/v1/tasks/{id}/stop", s.handleStopTask)
 	s.mux.HandleFunc("POST /api/v1/files/check", s.handleCheckFile)
+	s.mux.HandleFunc("POST /api/v1/douyin/probe", s.handleProbeDouyin)
 }
 
 // Handler 返回挂载了鉴权中间件的 http.Handler。
@@ -149,6 +153,31 @@ func (s *Server) handleCheckFile(w http.ResponseWriter, r *http.Request) {
 	}
 	resp := ffmpeg.CheckFile(r.Context(), s.ffmpegPath, req.Path)
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleProbeDouyin(w http.ResponseWriter, r *http.Request) {
+	var req protocol.DouyinProbeRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, protocol.ErrorResponse{Error: err.Error()})
+		return
+	}
+	info, err := s.douyinParser.Parse(r.Context(), req.URL, req.Cookie, req.Quality)
+	if err != nil {
+		writeJSON(w, http.StatusOK, protocol.DouyinProbeResponse{
+			RateLimited: douyin.IsRateLimited(err),
+			Error:       err.Error(),
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, protocol.DouyinProbeResponse{
+		RoomID:     info.RoomID,
+		AnchorName: info.AnchorName,
+		RoomTitle:  info.RoomTitle,
+		IsLive:     info.IsLive,
+		Quality:    info.Quality,
+		StreamType: info.StreamType,
+		HasStream:  info.StreamURL != "",
+	})
 }
 
 func decodeJSON(r *http.Request, dst any) error {

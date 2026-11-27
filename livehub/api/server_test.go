@@ -35,6 +35,9 @@ func (stubAgent) StopTask(_ context.Context, _ store.NodeSecrets, id string) (*p
 func (stubAgent) CheckFile(context.Context, store.NodeSecrets, string) (*protocol.FileCheckResponse, error) {
 	return &protocol.FileCheckResponse{Exists: true, Readable: true}, nil
 }
+func (stubAgent) ProbeDouyin(context.Context, store.NodeSecrets, protocol.DouyinProbeRequest) (*protocol.DouyinProbeResponse, error) {
+	return &protocol.DouyinProbeResponse{RoomID: "12345", IsLive: true, HasStream: true}, nil
+}
 
 func TestAPIForcedAuthAndStreamKeyConflict(t *testing.T) {
 	ctx := context.Background()
