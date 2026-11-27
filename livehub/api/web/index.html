@@ -1,0 +1,328 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>yt-livehub · YouTube 多节点推流管理</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <!-- 登录页 -->
+  <div id="login-view" class="login-backdrop hidden">
+    <div class="login-card">
+      <div class="brand-row">
+        <span class="brand-dot"></span>
+        <h1>yt-livehub</h1>
+      </div>
+      <p class="muted">多 VPS 节点 YouTube RTMP 推流控制面板（1C1G 零转码优化）</p>
+      <form id="login-form">
+        <label class="field">
+          <span>管理员口令</span>
+          <input id="login-password" type="password" placeholder="请输入启动终端显示的口令或 LIVEHUB_ADMIN_PASSWORD" required autocomplete="current-password">
+        </label>
+        <div id="login-error" class="alert alert-error hidden"></div>
+        <button type="submit" class="btn btn-primary btn-block">登录控制台</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- 主应用 -->
+  <div id="app-view" class="app-shell hidden">
+    <header class="topbar">
+      <div class="topbar-left">
+        <span class="brand-dot"></span>
+        <span class="brand-title">yt-livehub</span>
+        <span id="app-version" class="chip">dev</span>
+      </div>
+      <nav class="tabs" role="tablist">
+        <button class="tab active" data-tab="tasks">推流任务</button>
+        <button class="tab" data-tab="nodes">VPS 节点</button>
+        <button class="tab" data-tab="events">事件日志</button>
+      </nav>
+      <div class="topbar-right">
+        <label class="auto-refresh">
+          <input id="auto-refresh-toggle" type="checkbox" checked>
+          <span>5s 自动刷新</span>
+        </label>
+        <button id="refresh-btn" class="btn btn-ghost btn-sm">刷新</button>
+        <button id="logout-btn" class="btn btn-ghost btn-sm">退出</button>
+      </div>
+    </header>
+
+    <main class="container">
+      <!-- 缺失二进制告警条 -->
+      <div id="missing-bin-banner" class="alert alert-warn hidden"></div>
+
+      <!-- 总览指标 -->
+      <section class="stats-grid">
+        <div class="stat-card">
+          <div class="stat-label">VPS 节点（在线 / 总数）</div>
+          <div id="stat-nodes" class="stat-value">0 / 0</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">推流中通道</div>
+          <div id="stat-streaming" class="stat-value text-green">0</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">断线重连中</div>
+          <div id="stat-reconnecting" class="stat-value text-amber">0</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">异常任务</div>
+          <div id="stat-error" class="stat-value text-red">0</div>
+        </div>
+      </section>
+
+      <!-- Tab: 推流任务 -->
+      <section id="tab-tasks" class="panel">
+        <div class="panel-header">
+          <div>
+            <h2>推流任务</h2>
+            <p class="muted">推流码（Stream Key）加密保存在控制端，仅在点击“启动”时通过 SSH 隧道下发至目标 VPS 内存运行。</p>
+          </div>
+          <button id="btn-new-task" class="btn btn-primary">+ 新建推流任务</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>任务名</th>
+                <th>目标 VPS</th>
+                <th>片源</th>
+                <th>推流码</th>
+                <th>实时状态</th>
+                <th>实时速率 / 时长</th>
+                <th>重连</th>
+                <th>最近错误</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody id="tasks-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Tab: VPS 节点 -->
+      <section id="tab-nodes" class="panel hidden">
+        <div class="panel-header">
+          <div>
+            <h2>VPS 节点（linux/amd64）</h2>
+            <p class="muted">通过 SSH 自动上传 stream-agent 与静态 ffmpeg，采用 SSH 隧道通信，无需在 VPS 开放额外端口。</p>
+          </div>
+          <button id="btn-new-node" class="btn btn-primary">+ 添加 VPS 节点</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>节点名称</th>
+                <th>SSH 地址</th>
+                <th>状态</th>
+                <th>资源监控 (内存/CPU)</th>
+                <th>Agent / FFmpeg</th>
+                <th>最近部署</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody id="nodes-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Tab: 事件日志 -->
+      <section id="tab-events" class="panel hidden">
+        <div class="panel-header">
+          <div>
+            <h2>运维事件日志</h2>
+            <p class="muted">记录 SSH 部署过程、任务启停、断流重连与双向对账事件（自动保留最近 5000 条）。</p>
+          </div>
+          <div class="inline-actions">
+            <select id="event-filter" class="select-sm">
+              <option value="">全部事件</option>
+              <option value="node">仅节点事件</option>
+              <option value="task">仅任务事件</option>
+            </select>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>时间</th>
+                <th>级别</th>
+                <th>类型</th>
+                <th>内容</th>
+              </tr>
+            </thead>
+            <tbody id="events-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- 节点编辑弹窗 -->
+  <div id="node-modal" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="modal-header">
+        <h3 id="node-modal-title">添加 VPS 节点</h3>
+        <button class="btn-icon" data-close-modal="node-modal">&times;</button>
+      </div>
+      <form id="node-form">
+        <input type="hidden" id="node-id">
+        <div class="form-grid">
+          <label class="field">
+            <span>节点名称 *</span>
+            <input id="node-name" required placeholder="例如：SG-1C1G-01">
+          </label>
+          <label class="field">
+            <span>主机 IP / 域名 *</span>
+            <input id="node-host" required placeholder="例如：1.2.3.4">
+          </label>
+          <label class="field">
+            <span>SSH 端口</span>
+            <input id="node-port" type="number" value="22" min="1" max="65535">
+          </label>
+          <label class="field">
+            <span>SSH 用户名</span>
+            <input id="node-user" value="root">
+          </label>
+          <label class="field">
+            <span>认证方式</span>
+            <select id="node-auth-type">
+              <option value="password">root 密码</option>
+              <option value="private_key">SSH 私钥</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Agent 本地监听地址</span>
+            <input id="node-listen-addr" value="127.0.0.1:18080">
+          </label>
+        </div>
+        <label class="field" id="node-password-field">
+          <span>SSH 密码 <small id="node-pw-hint" class="muted"></small></span>
+          <input id="node-password" type="password" placeholder="加密存储于本地 SQLite">
+        </label>
+        <label class="field hidden" id="node-pk-field">
+          <span>SSH 私钥内容 <small id="node-pk-hint" class="muted"></small></span>
+          <textarea id="node-private-key" rows="4" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"></textarea>
+        </label>
+        <div class="form-grid">
+          <label class="field">
+            <span>标签（逗号分隔）</span>
+            <input id="node-tags" placeholder="sg, 1c1g">
+          </label>
+          <label class="field">
+            <span>备注</span>
+            <input id="node-note" placeholder="可选备注">
+          </label>
+        </div>
+        <div id="node-form-error" class="alert alert-error hidden"></div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost" data-close-modal="node-modal">取消</button>
+          <button type="submit" class="btn btn-primary">保存节点</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- 任务编辑弹窗 -->
+  <div id="task-modal" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="modal-header">
+        <h3 id="task-modal-title">新建推流任务</h3>
+        <button class="btn-icon" data-close-modal="task-modal">&times;</button>
+      </div>
+      <form id="task-form">
+        <input type="hidden" id="task-id">
+        <div class="form-grid">
+          <label class="field">
+            <span>任务名称 *</span>
+            <input id="task-name" required placeholder="例如：24h LoFi 音乐台">
+          </label>
+          <label class="field">
+            <span>目标 VPS 节点 *</span>
+            <select id="task-node-id" required></select>
+          </label>
+          <label class="field">
+            <span>片源类型</span>
+            <select id="task-source-type">
+              <option value="local_file">VPS 本地视频文件 (local_file)</option>
+              <option value="playlist">FFmpeg concat 播放列表 (playlist)</option>
+              <option value="remote_url">远程拉流 URL (remote_url)</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>RTMP 推流地址</span>
+            <input id="task-rtmp-url" value="rtmp://a.rtmp.youtube.com/live2">
+          </label>
+        </div>
+
+        <label class="field">
+          <span>片源路径 / URL *</span>
+          <div class="input-with-btn">
+            <input id="task-source-path" required placeholder="/root/videos/loop.mp4">
+            <button type="button" id="btn-check-file" class="btn btn-ghost btn-sm">检测远端文件</button>
+          </div>
+          <div id="file-check-result" class="helper-box hidden"></div>
+        </label>
+
+        <label class="field">
+          <span>YouTube 推流码 (Stream Key) <small id="task-key-hint" class="muted">可先留空占位，开始推流前填写</small></span>
+          <input id="task-stream-key" type="password" placeholder="xxxx-xxxx-xxxx-xxxx-xxxx">
+        </label>
+
+        <div class="checkbox-row">
+          <label class="checkbox" id="wrap-loop">
+            <input id="task-loop" type="checkbox" checked>
+            <span>循环播放 (-stream_loop -1)</span>
+          </label>
+          <label class="checkbox">
+            <input id="task-copy" type="checkbox" checked>
+            <span>零转码直推 (-c copy，1C1G 强烈推荐)</span>
+          </label>
+          <label class="checkbox">
+            <input id="task-read-native" type="checkbox" checked>
+            <span>按原生帧率限速 (-re)</span>
+          </label>
+          <label class="checkbox">
+            <input id="task-auto-recover" type="checkbox" checked>
+            <span>节点重启自动恢复</span>
+          </label>
+        </div>
+
+        <label class="field">
+          <span>附加 FFmpeg 参数（可选，空格分隔）</span>
+          <input id="task-extra-args" placeholder="一般留空即可">
+        </label>
+
+        <div id="task-form-warn" class="alert alert-warn hidden"></div>
+        <div id="task-form-error" class="alert alert-error hidden"></div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost" data-close-modal="task-modal">取消</button>
+          <button type="submit" class="btn btn-primary">保存任务</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- 通用详情 / 部署结果弹窗 -->
+  <div id="detail-modal" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="modal-header">
+        <h3 id="detail-modal-title">详情</h3>
+        <button class="btn-icon" data-close-modal="detail-modal">&times;</button>
+      </div>
+      <pre id="detail-modal-body" class="code-box"></pre>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-primary" data-close-modal="detail-modal">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast 提示 -->
+  <div id="toast-root" class="toast-root"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

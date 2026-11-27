@@ -1,0 +1,216 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	"yt-livehub/livehub/store"
+	"yt-livehub/protocol"
+)
+
+type mockAgentAPI struct {
+	mu          sync.Mutex
+	tasks       map[string]protocol.TaskStatus
+	stoppedIDs  []string
+	startedIDs  []string
+	healthErr   error
+}
+
+func newMockAgentAPI() *mockAgentAPI {
+	return &mockAgentAPI{tasks: make(map[string]protocol.TaskStatus)}
+}
+
+func (m *mockAgentAPI) Health(_ context.Context, _ store.NodeSecrets) (*protocol.HealthResponse, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.healthErr != nil {
+		return nil, m.healthErr
+	}
+	active := 0
+	for _, t := range m.tasks {
+		if t.State.IsActive() {
+			active++
+		}
+	}
+	return &protocol.HealthResponse{
+		Status:        "ok",
+		AgentVersion:  "test",
+		FFmpegVersion: "7.0",
+		ActiveTasks:   active,
+		Metrics:       protocol.HostMetrics{CPUPercent: 12.5, MemPercent: 30.0},
+	}, nil
+}
+
+func (m *mockAgentAPI) ListTasks(_ context.Context, _ store.NodeSecrets) ([]protocol.TaskStatus, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]protocol.TaskStatus, 0, len(m.tasks))
+	for _, t := range m.tasks {
+		out = append(out, t)
+	}
+	return out, nil
+}
+
+func (m *mockAgentAPI) StartTask(_ context.Context, _ store.NodeSecrets, spec protocol.TaskSpec) (*protocol.TaskStatus, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now()
+	st := protocol.TaskStatus{
+		TaskID:      spec.TaskID,
+		State:       protocol.TaskStateStreaming,
+		PID:         12345,
+		BitrateKbps: 2400,
+		FPS:         30,
+		StartedAt:   &now,
+		UpdatedAt:   now,
+	}
+	m.tasks[spec.TaskID] = st
+	m.startedIDs = append(m.startedIDs, spec.TaskID)
+	return &st, nil
+}
+
+func (m *mockAgentAPI) StopTask(_ context.Context, _ store.NodeSecrets, taskID string) (*protocol.TaskStatus, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.tasks, taskID)
+	m.stoppedIDs = append(m.stoppedIDs, taskID)
+	st := protocol.TaskStatus{TaskID: taskID, State: protocol.TaskStateIdle, UpdatedAt: time.Now()}
+	return &st, nil
+}
+
+func (m *mockAgentAPI) CheckFile(_ context.Context, _ store.NodeSecrets, _ string) (*protocol.FileCheckResponse, error) {
+	return &protocol.FileCheckResponse{Exists: true, Readable: true}, nil
+}
+
+func newTestService(t *testing.T) (*Service, *store.Store, *mockAgentAPI) {
+	t.Helper()
+	key, _, _ := store.LoadOrCreateMasterKey("", filepath.Join(t.TempDir(), "master.key"))
+	c, _ := store.NewCipher(key)
+	st, err := store.Open(filepath.Join(t.TempDir(), "hub.db"), c)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	ma := newMockAgentAPI()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	svc := New(st, nil, ma, nil, nil, time.Second, logger)
+	return svc, st, ma
+}
+
+func TestServiceTaskGuardsAndBidirectionalReconcile(t *testing.T) {
+	svc, st, ma := newTestService(t)
+	ctx := context.Background()
+
+	// 创建并标记节点为 online。
+	node, err := svc.CreateNode(ctx, store.NodeInput{Name: "vps-1", Host: "10.0.0.1", SSHPassword: "pw"})
+	if err != nil {
+		t.Fatalf("CreateNode: %v", err)
+	}
+	now := time.Now()
+	_ = st.UpdateNodeStatus(ctx, node.ID, protocol.NodeStatusOnline, "dev", "7.0", &now)
+
+	// 1. 允许创建时推流码留空，但启动前必须校验必填。
+	resEmpty, err := svc.CreateTask(ctx, store.TaskInput{
+		Name:       "placeholder",
+		NodeID:     node.ID,
+		SourceType: protocol.SourceTypeLocalFile,
+		SourcePath: "/v.mp4",
+	})
+	if err != nil {
+		t.Fatalf("CreateTask placeholder: %v", err)
+	}
+	if _, err := svc.StartTask(ctx, resEmpty.Task.ID); err == nil {
+		t.Fatal("expected error starting task without stream key")
+	}
+
+	// 补填推流码并启动成功。
+	_, err = svc.UpdateTask(ctx, resEmpty.Task.ID, store.TaskInput{
+		Name:           "live-1",
+		NodeID:         node.ID,
+		SourceType:     protocol.SourceTypeLocalFile,
+		SourcePath:     "/v.mp4",
+		StreamKey:      "key-1111-2222-3333",
+		LoopEnabled:    true,
+		CopyCodec:      true,
+		ReadNativeRate: true,
+		AutoRecover:    true,
+	})
+	if err != nil {
+		t.Fatalf("UpdateTask: %v", err)
+	}
+	started, err := svc.StartTask(ctx, resEmpty.Task.ID)
+	if err != nil || started.RuntimeState != protocol.TaskStateStreaming {
+		t.Fatalf("StartTask failed: err=%v st=%+v", err, started)
+	}
+
+	// 2. 运行中任务禁止修改核心推流参数（应返回 409 ConflictError），但允许改名称。
+	_, err = svc.UpdateTask(ctx, resEmpty.Task.ID, store.TaskInput{
+		Name:           "live-1",
+		NodeID:         node.ID,
+		SourceType:     protocol.SourceTypeLocalFile,
+		SourcePath:     "/other.mp4",
+		LoopEnabled:    true,
+		CopyCodec:      true,
+		ReadNativeRate: true,
+		AutoRecover:    true,
+	})
+	var cErr *ConflictError
+	if !errors.As(err, &cErr) || cErr.Code != "TASK_RUNNING" {
+		t.Fatalf("expected ConflictError TASK_RUNNING, got %v", err)
+	}
+	if _, err := svc.UpdateTask(ctx, resEmpty.Task.ID, store.TaskInput{
+		Name:           "live-1-renamed",
+		NodeID:         node.ID,
+		SourceType:     protocol.SourceTypeLocalFile,
+		SourcePath:     "/v.mp4",
+		LoopEnabled:    true,
+		CopyCodec:      true,
+		ReadNativeRate: true,
+		AutoRecover:    true,
+	}); err != nil {
+		t.Fatalf("renaming running task should succeed, got %v", err)
+	}
+
+	// 3. 运行中任务默认禁止删除。
+	if err := svc.DeleteTask(ctx, resEmpty.Task.ID, false); !errors.As(err, &cErr) {
+		t.Fatalf("expected ConflictError deleting running task, got %v", err)
+	}
+
+	// 4. 双向对账测试：
+	// (a) 模拟 Agent 重启丢失任务 -> 巡检自动恢复；
+	ma.mu.Lock()
+	delete(ma.tasks, resEmpty.Task.ID)
+	// (b) 注入一个数据库中已不存在的孤儿任务 -> 巡检自动 stop 清理；
+	ma.tasks["orphan-task-999"] = protocol.TaskStatus{TaskID: "orphan-task-999", State: protocol.TaskStateStreaming}
+	ma.mu.Unlock()
+
+	svc.PollOnce(ctx)
+
+	ma.mu.Lock()
+	_, recovered := ma.tasks[resEmpty.Task.ID]
+	_, orphanStillThere := ma.tasks["orphan-task-999"]
+	ma.mu.Unlock()
+	if !recovered {
+		t.Fatal("expected reconciler to auto-recover missing running task")
+	}
+	if orphanStillThere {
+		t.Fatal("expected reconciler to stop orphan task on agent")
+	}
+
+	// (c) 模拟数据库已标记 stopped 但 Agent 上仍在跑（节点离线期间停掉的场景）-> 巡检补发 stop。
+	_ = st.SetTaskDesiredState(ctx, resEmpty.Task.ID, protocol.DesiredStateStopped)
+	svc.PollOnce(ctx)
+	ma.mu.Lock()
+	_, stillOnAgent := ma.tasks[resEmpty.Task.ID]
+	ma.mu.Unlock()
+	if stillOnAgent {
+		t.Fatal("expected reconciler to send deferred stop to agent")
+	}
+}

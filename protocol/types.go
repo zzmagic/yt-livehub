@@ -1,0 +1,80 @@
+package protocol
+
+import "time"
+
+// HostMetrics 表示 VPS 节点轻量化系统资源指标。
+type HostMetrics struct {
+	CPUPercent    float64 `json:"cpu_percent"`
+	MemTotalMB    uint64  `json:"mem_total_mb"`
+	MemUsedMB     uint64  `json:"mem_used_mb"`
+	MemPercent    float64 `json:"mem_percent"`
+	DiskTotalGB   float64 `json:"disk_total_gb"`
+	DiskUsedGB    float64 `json:"disk_used_gb"`
+	DiskPercent   float64 `json:"disk_percent"`
+	Load1         float64 `json:"load1"`
+	Goroutines    int     `json:"goroutines"`
+	AgentMemMB    float64 `json:"agent_mem_mb"`
+	CollectedAt   time.Time `json:"collected_at"`
+}
+
+// HealthResponse 是 stream-agent GET /api/v1/health 的响应结构。
+type HealthResponse struct {
+	Status        string      `json:"status"`
+	AgentVersion  string      `json:"agent_version"`
+	FFmpegVersion string      `json:"ffmpeg_version"`
+	UptimeSec     int64       `json:"uptime_sec"`
+	ActiveTasks   int         `json:"active_tasks"`
+	Metrics       HostMetrics `json:"metrics"`
+}
+
+// TaskSpec 描述下发给 stream-agent 的推流任务规格。
+type TaskSpec struct {
+	TaskID         string     `json:"task_id"`
+	SourceType     SourceType `json:"source_type"`
+	SourcePath     string     `json:"source_path"`
+	RTMPURL        string     `json:"rtmp_url"`
+	StreamKey      string     `json:"stream_key"`
+	LoopEnabled    bool       `json:"loop_enabled"`
+	CopyCodec      bool       `json:"copy_codec"`
+	ReadNativeRate bool       `json:"read_native_rate"`
+	ExtraArgs      []string   `json:"extra_args,omitempty"`
+}
+
+// TaskStatus 是 stream-agent 维护并返回的单个任务运行态。
+type TaskStatus struct {
+	TaskID         string    `json:"task_id"`
+	State          TaskState `json:"state"`
+	PID            int       `json:"pid,omitempty"`
+	ReconnectCount int       `json:"reconnect_count"`
+	BitrateKbps    float64   `json:"bitrate_kbps,omitempty"`
+	FPS            float64   `json:"fps,omitempty"`
+	Speed          string    `json:"speed,omitempty"`
+	UptimeSec      int64     `json:"uptime_sec,omitempty"`
+	LastError      string    `json:"last_error,omitempty"`
+	RecentLogs     string    `json:"recent_logs,omitempty"`
+	StartedAt      *time.Time `json:"started_at,omitempty"`
+	UpdatedAt      time.Time `json:"updated_at"`
+}
+
+// FileCheckRequest 请求 stream-agent 检查本地片源文件。
+type FileCheckRequest struct {
+	Path string `json:"path"`
+}
+
+// FileCheckResponse 返回本地片源存在性及轻量 ffmpeg -i 编码预检结果。
+type FileCheckResponse struct {
+	Exists      bool     `json:"exists"`
+	Readable    bool     `json:"readable"`
+	SizeBytes   int64    `json:"size_bytes,omitempty"`
+	VideoCodec  string   `json:"video_codec,omitempty"`
+	AudioCodec  string   `json:"audio_codec,omitempty"`
+	Warnings    []string `json:"warnings,omitempty"`
+	Error       string   `json:"error,omitempty"`
+}
+
+// ErrorResponse 统一 JSON 错误返回结构。
+type ErrorResponse struct {
+	Error   string `json:"error"`
+	Code    string `json:"code,omitempty"`
+	Details any    `json:"details,omitempty"`
+}
