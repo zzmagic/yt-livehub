@@ -36,6 +36,7 @@
       </div>
       <nav class="tabs" role="tablist">
         <button class="tab active" data-tab="tasks">推流任务</button>
+        <button class="tab" data-tab="videos">视频素材</button>
         <button class="tab" data-tab="nodes">VPS 节点</button>
         <button class="tab" data-tab="events">事件日志</button>
       </nav>
@@ -98,6 +99,71 @@
               </tr>
             </thead>
             <tbody id="tasks-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Tab: 视频素材 -->
+      <section id="tab-videos" class="panel hidden">
+        <div class="panel-header">
+          <div>
+            <h2>VPS 视频素材库</h2>
+            <p class="muted">统一存放在目标 VPS 的 <code class="mono">/opt/yt-livehub/videos/</code> 目录；本地上传走 SSH 零落盘直传，大视频推荐使用右侧“VPS 直下”。</p>
+          </div>
+          <div class="inline-actions">
+            <select id="video-node-select" class="select-sm"></select>
+            <button id="btn-refresh-videos" class="btn btn-ghost btn-sm">刷新目录</button>
+          </div>
+        </div>
+
+        <div class="upload-grid">
+          <!-- 本地文件直传 -->
+          <div class="sub-card">
+            <h3>本地文件上传到 VPS</h3>
+            <p class="muted">浏览器流式直传至目标 VPS（不在控制端落盘），实时展示远端写入进度。</p>
+            <div id="video-dropzone" class="dropzone">
+              <input id="video-file-input" type="file" accept="video/*,.mp4,.flv,.mkv,.ts,.mov,.txt">
+              <div id="video-dropzone-text">点击选择或拖拽视频文件到此处</div>
+            </div>
+            <div class="input-with-btn" style="margin-top:10px">
+              <input id="video-upload-name" type="text" placeholder="保存到 VPS 的文件名，如 loop.mp4">
+              <button id="btn-start-upload" type="button" class="btn btn-primary btn-sm">开始上传</button>
+            </div>
+          </div>
+
+          <!-- VPS 端 URL 直下 -->
+          <div class="sub-card">
+            <h3>VPS 端高速直下（URL）</h3>
+            <p class="muted">适合几百 MB ~ 数 GB 大视频：由海外千兆 VPS 直接拉取，不占本机上传宽带。</p>
+            <label class="field" style="margin-top:10px">
+              <span>视频直链 URL (http / https)</span>
+              <input id="video-dl-url" type="text" placeholder="https://example.com/videos/loop.mp4">
+            </label>
+            <div class="input-with-btn">
+              <input id="video-dl-name" type="text" placeholder="保存文件名（可留空自动识别）">
+              <button id="btn-start-download" type="button" class="btn btn-primary btn-sm">VPS 下载</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 实时传输进度区 -->
+        <div id="video-transfers-wrap" class="transfers-wrap hidden">
+          <div class="transfers-title">传输进度</div>
+          <div id="video-transfers-list"></div>
+        </div>
+
+        <div class="table-wrap" style="margin-top:14px">
+          <table>
+            <thead>
+              <tr>
+                <th>文件名</th>
+                <th>完整路径</th>
+                <th>大小</th>
+                <th>更新时间</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody id="videos-tbody"></tbody>
           </table>
         </div>
       </section>
@@ -260,8 +326,14 @@
 
         <label class="field">
           <span>片源路径 / URL *</span>
+          <div id="task-video-picker-wrap" class="input-with-btn" style="margin-bottom:6px">
+            <select id="task-video-picker">
+              <option value="">-- 可快速选择该 VPS 素材库中的视频 --</option>
+            </select>
+            <button type="button" id="btn-reload-picker" class="btn btn-ghost btn-sm">刷新素材</button>
+          </div>
           <div class="input-with-btn">
-            <input id="task-source-path" required placeholder="/root/videos/loop.mp4">
+            <input id="task-source-path" required placeholder="/opt/yt-livehub/videos/loop.mp4">
             <button type="button" id="btn-check-file" class="btn btn-ghost btn-sm">检测远端文件</button>
           </div>
           <div id="file-check-result" class="helper-box hidden"></div>

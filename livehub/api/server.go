@@ -67,6 +67,11 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/nodes/{id}/reset-host-key", s.requireAuth(s.handleResetHostKey))
 	s.mux.HandleFunc("POST /api/v1/nodes/{id}/deploy", s.requireAuth(s.handleDeployNode))
 	s.mux.HandleFunc("POST /api/v1/nodes/{id}/check-file", s.requireAuth(s.handleCheckNodeFile))
+	s.mux.HandleFunc("GET /api/v1/nodes/{id}/videos", s.requireAuth(s.handleListNodeVideos))
+	s.mux.HandleFunc("PUT /api/v1/nodes/{id}/videos/upload", s.requireAuth(s.handleUploadNodeVideo))
+	s.mux.HandleFunc("POST /api/v1/nodes/{id}/videos/download", s.requireAuth(s.handleDownloadNodeVideo))
+	s.mux.HandleFunc("POST /api/v1/nodes/{id}/videos/transfers/{tid}/cancel", s.requireAuth(s.handleCancelVideoTransfer))
+	s.mux.HandleFunc("DELETE /api/v1/nodes/{id}/videos/{filename}", s.requireAuth(s.handleDeleteNodeVideo))
 
 	// 推流任务管理。
 	s.mux.HandleFunc("GET /api/v1/tasks", s.requireAuth(s.handleListTasks))
@@ -309,6 +314,64 @@ func (s *Server) handleCheckNodeFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleListNodeVideos(w http.ResponseWriter, r *http.Request) {
+	resp, err := s.svc.ListNodeVideos(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, protocol.ErrorResponse{Error: err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleUploadNodeVideo(w http.ResponseWriter, r *http.Request) {
+	defer r.Body.Close()
+	q := r.URL.Query()
+	filename := q.Get("filename")
+	transferID := q.Get("transfer_id")
+
+	tr, err := s.svc.UploadNodeVideo(r.Context(), r.PathValue("id"), transferID, filename, r.Body, r.ContentLength)
+	if err != nil {
+		var vErr *service.ValidationError
+		if errors.As(err, &vErr) {
+			writeJSON(w, http.StatusBadRequest, protocol.ErrorResponse{Error: vErr.Message})
+			return
+		}
+		writeJSON(w, http.StatusBadGateway, protocol.ErrorResponse{Error: err.Error(), Details: tr})
+		return
+	}
+	writeJSON(w, http.StatusOK, tr)
+}
+
+func (s *Server) handleDownloadNodeVideo(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		URL      string `json:"url"`
+		Filename string `json:"filename"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, protocol.ErrorResponse{Error: err.Error()})
+		return
+	}
+	tr, err := s.svc.StartNodeVideoDownload(r.Context(), r.PathValue("id"), req.URL, req.Filename)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, tr)
+}
+
+func (s *Server) handleCancelVideoTransfer(w http.ResponseWriter, r *http.Request) {
+	canceled := s.svc.CancelVideoTransfer(r.PathValue("tid"))
+	writeJSON(w, http.StatusOK, map[string]bool{"canceled": canceled})
+}
+
+func (s *Server) handleDeleteNodeVideo(w http.ResponseWriter, r *http.Request) {
+	if err := s.svc.DeleteNodeVideo(r.Context(), r.PathValue("id"), r.PathValue("filename")); err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 func (s *Server) handleListTasks(w http.ResponseWriter, r *http.Request) {

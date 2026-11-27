@@ -4,6 +4,11 @@
     nodes: [],
     tasks: [],
     events: [],
+    videos: [],
+    transfers: [],
+    selectedVideoNode: '',
+    activeXHRs: {},
+    videoPollTimer: null,
     timer: null,
   };
 
@@ -124,11 +129,173 @@
       renderOverview(ov);
       renderNodes();
       renderTasks();
+      syncVideoNodeSelector();
       if (state.activeTab === 'events') {
         await refreshEvents();
       }
+      if (state.activeTab === 'videos' && state.selectedVideoNode) {
+        await refreshVideos(true);
+      }
     } catch (e) {
       if (e.message !== '请重新登录') console.error(e);
+    }
+  }
+
+  function fmtBytes(b) {
+    if (!b || b <= 0) return '0 B';
+    if (b >= 1024 * 1024 * 1024) return (b / (1024 * 1024 * 1024)).toFixed(2) + ' GB';
+    if (b >= 1024 * 1024) return (b / (1024 * 1024)).toFixed(1) + ' MB';
+    if (b >= 1024) return (b / 1024).toFixed(1) + ' KB';
+    return `${b} B`;
+  }
+
+  function syncVideoNodeSelector() {
+    const sel = $('video-node-select');
+    if (!sel) return;
+    const prev = state.selectedVideoNode || sel.value;
+    if (!state.nodes.length) {
+      sel.innerHTML = `<option value="">暂无 VPS 节点</option>`;
+      state.selectedVideoNode = '';
+      return;
+    }
+    sel.innerHTML = state.nodes
+      .map((n) => `<option value="${n.id}">${esc(n.name)} (${esc(n.host)} · ${esc(n.status)})</option>`)
+      .join('');
+    if (prev && state.nodes.some((n) => n.id === prev)) {
+      sel.value = prev;
+    } else {
+      const online = state.nodes.find((n) => n.status === 'online');
+      sel.value = online ? online.id : state.nodes[0].id;
+    }
+    state.selectedVideoNode = sel.value;
+  }
+
+  async function refreshVideos(silent = false) {
+    const nodeID = $('video-node-select').value || state.selectedVideoNode;
+    if (!nodeID) {
+      state.videos = [];
+      state.transfers = [];
+      renderVideos();
+      return;
+    }
+    state.selectedVideoNode = nodeID;
+    try {
+      const res = await api(`/api/v1/nodes/${nodeID}/videos`);
+      state.videos = res.files || [];
+      state.transfers = res.transfers || [];
+      renderVideos();
+      renderTransfers();
+      updateVideoFastPoller();
+    } catch (e) {
+      if (!silent) toast(`获取视频目录失败：${e.message}`, 'err');
+    }
+  }
+
+  function updateVideoFastPoller() {
+    const hasRunning = state.transfers.some((t) => t.status === 'running') || Object.keys(state.activeXHRs).length > 0;
+    if (hasRunning && !state.videoPollTimer) {
+      state.videoPollTimer = setInterval(() => {
+        if (state.selectedVideoNode) refreshVideos(true);
+      }, 650);
+    } else if (!hasRunning && state.videoPollTimer) {
+      clearInterval(state.videoPollTimer);
+      state.videoPollTimer = null;
+    }
+  }
+
+  function renderTransfers() {
+    const wrap = $('video-transfers-wrap');
+    const list = $('video-transfers-list');
+    if (!state.transfers.length) {
+      wrap.classList.add('hidden');
+      list.innerHTML = '';
+      return;
+    }
+    wrap.classList.remove('hidden');
+    list.innerHTML = state.transfers.map((tr) => {
+      const kindLabel = tr.kind === 'upload' ? '本地上传' : 'VPS 下载';
+      const statusMap = {
+        running: ['badge-blue', '传输中'],
+        done: ['badge-green', '已完成'],
+        error: ['badge-red', '失败'],
+        canceled: ['badge-gray', '已取消'],
+      };
+      const [bCls, bLabel] = statusMap[tr.status] || ['badge-gray', tr.status];
+      const pct = tr.total_bytes > 0 ? Math.min(100, tr.percent || 0) : (tr.status === 'done' ? 100 : 100);
+      const sizeText = tr.total_bytes > 0
+        ? `${fmtBytes(tr.transferred_bytes)} / ${fmtBytes(tr.total_bytes)} (${pct.toFixed(1)}%)`
+        : `${fmtBytes(tr.transferred_bytes)}`;
+      const speedText = tr.status === 'running' && tr.speed_mb_per_sec > 0 ? ` · ${tr.speed_mb_per_sec.toFixed(2)} MB/s` : '';
+      return `
+        <div class="transfer-item">
+          <div class="transfer-head">
+            <div>
+              <span class="chip">${kindLabel}</span>
+              <strong>${esc(tr.filename)}</strong>
+              <span class="badge ${bCls}">${bLabel}</span>
+            </div>
+            <div class="inline-actions">
+              <span class="mono muted">${esc(sizeText + speedText)}</span>
+              ${tr.status === 'running'
+                ? `<button class="btn btn-danger btn-sm" onclick="app.cancelTransfer('${tr.id}')">取消</button>`
+                : ''}
+            </div>
+          </div>
+          <div class="progress-bar">
+            <div class="progress-fill ${tr.status}" style="width:${pct}%"></div>
+          </div>
+          ${tr.error ? `<div class="text-red" style="font-size:12px;margin-top:4px">${esc(tr.error)}</div>` : ''}
+        </div>
+      `;
+    }).join('');
+  }
+
+  function renderVideos() {
+    const tb = $('videos-tbody');
+    if (!state.selectedVideoNode) {
+      tb.innerHTML = `<tr><td colspan="5" class="muted" style="text-align:center;padding:24px;">请先添加并部署 VPS 节点</td></tr>`;
+      return;
+    }
+    if (!state.videos.length) {
+      tb.innerHTML = `<tr><td colspan="5" class="muted" style="text-align:center;padding:24px;">该 VPS 的 /opt/yt-livehub/videos/ 目录下暂无视频，可在上方本地上传或 URL 直下</td></tr>`;
+      return;
+    }
+    tb.innerHTML = state.videos.map((f) => `
+      <tr>
+        <td><strong>${esc(f.name)}</strong></td>
+        <td class="mono">${esc(f.path)}</td>
+        <td class="mono">${fmtBytes(f.size_bytes)}</td>
+        <td class="mono">${fmtTime(f.mod_time)}</td>
+        <td>
+          <div class="actions">
+            <button class="btn btn-primary btn-sm" onclick="app.createTaskFromVideo('${esc(f.name)}', '${esc(f.path)}')">去创建推流</button>
+            <button class="btn btn-ghost btn-sm" onclick="app.checkVideoCodec('${esc(f.path)}')">编码检测</button>
+            <button class="btn btn-danger btn-sm" onclick="app.deleteVideo('${esc(f.name)}')">删除</button>
+          </div>
+        </td>
+      </tr>
+    `).join('');
+  }
+
+  async function loadTaskVideoPicker(nodeID) {
+    const picker = $('task-video-picker');
+    if (!picker) return;
+    if (!nodeID) {
+      picker.innerHTML = `<option value="">-- 请先选择目标 VPS 节点 --</option>`;
+      return;
+    }
+    picker.innerHTML = `<option value="">加载中...</option>`;
+    try {
+      const res = await api(`/api/v1/nodes/${nodeID}/videos`);
+      const files = res.files || [];
+      if (!files.length) {
+        picker.innerHTML = `<option value="">-- 该 VPS 素材库暂无文件，可手动输入或去“视频素材”上传 --</option>`;
+        return;
+      }
+      picker.innerHTML = `<option value="">-- 快速选择该 VPS 素材库中的视频 (${files.length} 个) --</option>` +
+        files.map((f) => `<option value="${esc(f.path)}">${esc(f.name)} (${fmtBytes(f.size_bytes)})</option>`).join('');
+    } catch {
+      picker.innerHTML = `<option value="">-- 暂无法读取素材库（节点未在线），可手动填写路径 --</option>`;
     }
   }
 
@@ -280,14 +447,15 @@
     const isRemote = st === 'remote_url';
     $('wrap-loop').classList.toggle('hidden', isRemote);
     $('btn-check-file').classList.toggle('hidden', isRemote);
+    $('task-video-picker-wrap').classList.toggle('hidden', st !== 'local_file');
     if (isRemote) {
       $('task-loop').checked = false;
       $('task-read-native').checked = false;
       $('task-source-path').placeholder = 'https://example.com/live.m3u8 或 rtmp://...';
     } else if (st === 'playlist') {
-      $('task-source-path').placeholder = '/root/videos/playlist.txt';
+      $('task-source-path').placeholder = '/opt/yt-livehub/videos/playlist.txt';
     } else {
-      $('task-source-path').placeholder = '/root/videos/loop.mp4';
+      $('task-source-path').placeholder = '/opt/yt-livehub/videos/loop.mp4';
     }
   }
 
@@ -427,7 +595,73 @@
         $('task-key-hint').textContent = '（可先留空占位，开始推流前填写）';
       }
       syncTaskSourceUI();
+      loadTaskVideoPicker($('task-node-id').value);
       openModal('task-modal');
+    },
+
+    createTaskFromVideo(name, fullPath) {
+      app.openTaskModal('');
+      $('task-node-id').value = state.selectedVideoNode;
+      $('task-name').value = name.replace(/\.[^.]+$/, '');
+      $('task-source-type').value = 'local_file';
+      $('task-source-path').value = fullPath;
+      syncTaskSourceUI();
+      loadTaskVideoPicker(state.selectedVideoNode);
+    },
+
+    async checkVideoCodec(fullPath) {
+      const nodeID = state.selectedVideoNode;
+      if (!nodeID) return;
+      toast('正在调用远端 ffmpeg 检测编码兼容性...');
+      try {
+        const r = await api(`/api/v1/nodes/${nodeID}/check-file`, {
+          method: 'POST',
+          body: JSON.stringify({ path: fullPath }),
+        });
+        const lines = [
+          `文件：${fullPath}`,
+          `状态：${r.exists && r.readable ? '可读' : (r.error || '不可用')}`,
+          `大小：${fmtBytes(r.size_bytes)}`,
+          `视频编码：${r.video_codec || '未识别'}`,
+          `音频编码：${r.audio_codec || '未识别'}`,
+        ];
+        if (r.warnings && r.warnings.length) {
+          lines.push('', '兼容性提醒：', ...r.warnings.map((w) => '⚠ ' + w));
+        } else if (r.exists && r.readable) {
+          lines.push('', '✓ 编码兼容 YouTube RTMP，可放心使用 -c copy 零转码推流。');
+        }
+        $('detail-modal-title').textContent = '片源编码预检结果';
+        $('detail-modal-body').textContent = lines.join('\n');
+        openModal('detail-modal');
+      } catch (e) {
+        toast(`检测失败：${e.message}`, 'err');
+      }
+    },
+
+    async deleteVideo(filename) {
+      const nodeID = state.selectedVideoNode;
+      if (!nodeID) return;
+      if (!confirm(`确认从 VPS 删除视频文件 ${filename}？（若正被推流使用请先停止任务）`)) return;
+      try {
+        await api(`/api/v1/nodes/${nodeID}/videos/${encodeURIComponent(filename)}`, { method: 'DELETE' });
+        toast(`已删除 ${filename}`);
+        refreshVideos();
+      } catch (e) {
+        toast(`删除失败：${e.message}`, 'err');
+      }
+    },
+
+    async cancelTransfer(tid) {
+      const nodeID = state.selectedVideoNode;
+      if (state.activeXHRs[tid]) {
+        state.activeXHRs[tid].abort();
+        delete state.activeXHRs[tid];
+      }
+      try {
+        await api(`/api/v1/nodes/${nodeID}/videos/transfers/${encodeURIComponent(tid)}/cancel`, { method: 'POST' });
+        toast('已取消传输');
+      } catch {}
+      refreshVideos(true);
     },
 
     async startTask(id) {
@@ -484,11 +718,128 @@
       document.querySelectorAll('.tab').forEach((b) => b.classList.remove('active'));
       btn.classList.add('active');
       state.activeTab = btn.dataset.tab;
-      ['tasks', 'nodes', 'events'].forEach((t) => {
+      ['tasks', 'videos', 'nodes', 'events'].forEach((t) => {
         $(`tab-${t}`).classList.toggle('hidden', t !== state.activeTab);
       });
       if (state.activeTab === 'events') refreshEvents();
+      if (state.activeTab === 'videos') {
+        syncVideoNodeSelector();
+        refreshVideos();
+      }
     });
+  });
+
+  // 视频素材相关事件绑定
+  $('video-node-select').addEventListener('change', () => {
+    state.selectedVideoNode = $('video-node-select').value;
+    refreshVideos();
+  });
+  $('btn-refresh-videos').addEventListener('click', () => refreshVideos());
+
+  const dropzone = $('video-dropzone');
+  const fileInput = $('video-file-input');
+  function handlePickedFile(file) {
+    if (!file) return;
+    $('video-dropzone-text').textContent = `已选择：${file.name} (${fmtBytes(file.size)})`;
+    $('video-upload-name').value = file.name;
+  }
+  fileInput.addEventListener('change', () => handlePickedFile(fileInput.files[0]));
+  dropzone.addEventListener('dragover', (e) => { e.preventDefault(); dropzone.classList.add('dragover'); });
+  dropzone.addEventListener('dragleave', () => dropzone.classList.remove('dragover'));
+  dropzone.addEventListener('drop', (e) => {
+    e.preventDefault();
+    dropzone.classList.remove('dragover');
+    if (e.dataTransfer.files && e.dataTransfer.files[0]) {
+      fileInput.files = e.dataTransfer.files;
+      handlePickedFile(e.dataTransfer.files[0]);
+    }
+  });
+
+  $('btn-start-upload').addEventListener('click', () => {
+    const nodeID = $('video-node-select').value;
+    const file = fileInput.files && fileInput.files[0];
+    const filename = ($('video-upload-name').value || '').trim();
+    if (!nodeID) return toast('请先选择目标 VPS 节点', 'err');
+    if (!file) return toast('请先选择要上传的视频文件', 'err');
+    if (!filename) return toast('请填写保存文件名', 'err');
+
+    const transferID = 'up-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8);
+    const url = `/api/v1/nodes/${encodeURIComponent(nodeID)}/videos/upload?filename=${encodeURIComponent(filename)}&transfer_id=${encodeURIComponent(transferID)}`;
+
+    const xhr = new XMLHttpRequest();
+    state.activeXHRs[transferID] = xhr;
+    xhr.open('PUT', url, true);
+    xhr.withCredentials = true;
+
+    // 立即插入一条初始传输进度项，并启动高频轮询读取后端真实写入 VPS 的进度。
+    state.transfers.unshift({
+      id: transferID,
+      node_id: nodeID,
+      filename,
+      kind: 'upload',
+      status: 'running',
+      transferred_bytes: 0,
+      total_bytes: file.size,
+      percent: 0,
+      speed_mb_per_sec: 0,
+    });
+    renderTransfers();
+    updateVideoFastPoller();
+
+    xhr.onload = () => {
+      delete state.activeXHRs[transferID];
+      if (xhr.status >= 200 && xhr.status < 300) {
+        toast(`上传完成：${filename}`);
+        fileInput.value = '';
+        $('video-upload-name').value = '';
+        $('video-dropzone-text').textContent = '点击选择或拖拽视频文件到此处';
+      } else {
+        let msg = `HTTP ${xhr.status}`;
+        try { msg = JSON.parse(xhr.responseText)?.error || msg; } catch {}
+        toast(`上传失败：${msg}`, 'err');
+      }
+      refreshVideos(true);
+    };
+    xhr.onerror = () => {
+      delete state.activeXHRs[transferID];
+      toast('上传连接中断', 'err');
+      refreshVideos(true);
+    };
+    xhr.onabort = () => {
+      delete state.activeXHRs[transferID];
+      refreshVideos(true);
+    };
+
+    xhr.send(file);
+  });
+
+  $('btn-start-download').addEventListener('click', async () => {
+    const nodeID = $('video-node-select').value;
+    const rawURL = $('video-dl-url').value.trim();
+    const filename = $('video-dl-name').value.trim();
+    if (!nodeID) return toast('请先选择目标 VPS 节点', 'err');
+    if (!rawURL) return toast('请填写视频直链 URL', 'err');
+    try {
+      const tr = await api(`/api/v1/nodes/${nodeID}/videos/download`, {
+        method: 'POST',
+        body: JSON.stringify({ url: rawURL, filename }),
+      });
+      toast(`已下发 VPS 下载任务：${tr.filename}`);
+      $('video-dl-url').value = '';
+      $('video-dl-name').value = '';
+      state.transfers.unshift(tr);
+      renderTransfers();
+      updateVideoFastPoller();
+    } catch (e) {
+      toast(`下发下载失败：${e.message}`, 'err');
+    }
+  });
+
+  $('task-node-id').addEventListener('change', () => loadTaskVideoPicker($('task-node-id').value));
+  $('btn-reload-picker').addEventListener('click', () => loadTaskVideoPicker($('task-node-id').value));
+  $('task-video-picker').addEventListener('change', () => {
+    const v = $('task-video-picker').value;
+    if (v) $('task-source-path').value = v;
   });
 
   document.querySelectorAll('[data-close-modal]').forEach((btn) => {

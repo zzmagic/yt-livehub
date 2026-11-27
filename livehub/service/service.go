@@ -108,6 +108,7 @@ type Service struct {
 	taskLive       map[string]TaskLiveMetrics
 	deploying      map[string]bool
 	deployProgress map[string]string
+	transfers      map[string]*VideoTransfer
 }
 
 // New 创建核心业务服务实例。
@@ -140,6 +141,7 @@ func New(
 		taskLive:       make(map[string]TaskLiveMetrics),
 		deploying:      make(map[string]bool),
 		deployProgress: make(map[string]string),
+		transfers:      make(map[string]*VideoTransfer),
 	}
 }
 
