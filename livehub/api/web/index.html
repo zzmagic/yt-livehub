@@ -165,8 +165,9 @@
           <div id="task-filter-group" class="inline-flex rounded-lg border border-neutral-200 bg-white p-0.5 shadow-[0_1px_2px_rgba(0,0,0,0.02)]">
             <button type="button" data-filter="all" class="task-filter-btn rounded-md bg-neutral-900 px-3 py-1 text-xs font-medium text-white transition">全部</button>
             <button type="button" data-filter="active" class="task-filter-btn rounded-md px-3 py-1 text-xs font-medium text-neutral-600 transition hover:text-neutral-900">运行中</button>
+            <button type="button" data-filter="idle" class="task-filter-btn rounded-md px-3 py-1 text-xs font-medium text-neutral-600 transition hover:text-neutral-900">待开播</button>
             <button type="button" data-filter="error" class="task-filter-btn rounded-md px-3 py-1 text-xs font-medium text-neutral-600 transition hover:text-neutral-900">异常</button>
-            <button type="button" data-filter="idle" class="task-filter-btn rounded-md px-3 py-1 text-xs font-medium text-neutral-600 transition hover:text-neutral-900">待机</button>
+            <button type="button" data-filter="completed" class="task-filter-btn rounded-md px-3 py-1 text-xs font-medium text-neutral-600 transition hover:text-neutral-900">已完成</button>
           </div>
           <div class="relative w-full sm:w-64">
             <input id="task-search" type="search" class="geist-input py-1.5 pl-8 text-xs" placeholder="搜索任务名、主播、节点...">
@@ -579,7 +580,17 @@
           </label>
           <label class="block space-y-1.5">
             <span class="block text-xs font-medium text-neutral-700">推流码 (Stream Key) <span id="task-key-hint" class="font-normal text-neutral-400"></span></span>
-            <input id="task-stream-key" type="password" class="geist-input font-mono text-xs" placeholder="xxxx-xxxx-xxxx-xxxx-xxxx">
+            <div class="relative">
+              <input id="task-stream-key" type="password" class="geist-input pr-9 font-mono text-xs" placeholder="xxxx-xxxx-xxxx-xxxx-xxxx">
+              <button type="button" id="btn-toggle-key-input" class="absolute right-2 top-1/2 -translate-y-1/2 rounded-md p-1 text-neutral-400 transition hover:bg-neutral-100 hover:text-neutral-700" title="显示/隐藏推流码" aria-label="显示或隐藏推流码">
+                <svg id="icon-key-eye-open" class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                  <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/>
+                </svg>
+                <svg id="icon-key-eye-off" class="hidden h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                  <path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" x2="22" y1="2" y2="22"/>
+                </svg>
+              </button>
+            </div>
           </label>
         </div>
 

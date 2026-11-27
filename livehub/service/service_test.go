@@ -217,4 +217,23 @@ func TestServiceTaskGuardsAndBidirectionalReconcile(t *testing.T) {
 	if stillOnAgent {
 		t.Fatal("expected reconciler to send deferred stop to agent")
 	}
+
+	// 5. 归档终态测试：再次启动后停止 -> 进入 completed，禁止再启动或编辑，但允许按需查看推流码。
+	if _, err := svc.StartTask(ctx, resEmpty.Task.ID); err != nil {
+		t.Fatalf("restart before complete test: %v", err)
+	}
+	stoppedView, err := svc.StopTask(ctx, resEmpty.Task.ID)
+	if err != nil || stoppedView.RuntimeState != protocol.TaskStateCompleted || stoppedView.EndedAt == nil {
+		t.Fatalf("expected completed state with ended_at, got st=%+v err=%v", stoppedView, err)
+	}
+	if _, err := svc.StartTask(ctx, resEmpty.Task.ID); !errors.As(err, &cErr) || cErr.Code != "TASK_COMPLETED" {
+		t.Fatalf("expected TASK_COMPLETED on restarting completed task, got %v", err)
+	}
+	if _, err := svc.UpdateTask(ctx, resEmpty.Task.ID, store.TaskInput{Name: "try-edit"}); !errors.As(err, &cErr) || cErr.Code != "TASK_COMPLETED" {
+		t.Fatalf("expected TASK_COMPLETED on editing completed task, got %v", err)
+	}
+	revealed, err := svc.RevealTaskStreamKey(ctx, resEmpty.Task.ID)
+	if err != nil || revealed != "key-1111-2222-3333" {
+		t.Fatalf("RevealTaskStreamKey got %q err=%v", revealed, err)
+	}
 }

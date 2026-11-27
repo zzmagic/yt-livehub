@@ -111,6 +111,7 @@ type Task struct {
 	ReconnectCount       int                    `json:"reconnect_count"`
 	LastError            string                 `json:"last_error,omitempty"`
 	StartedAt            *time.Time             `json:"started_at,omitempty"`
+	EndedAt              *time.Time             `json:"ended_at,omitempty"`
 	LastStateAt          *time.Time             `json:"last_state_at,omitempty"`
 	CreatedAt            time.Time              `json:"created_at"`
 	UpdatedAt            time.Time              `json:"updated_at"`
@@ -310,6 +311,7 @@ func (s *Store) migrate() error {
 		{"douyin_fallback_video", "ALTER TABLE stream_tasks ADD COLUMN douyin_fallback_video TEXT NOT NULL DEFAULT '';"},
 		{"douyin_auto_switch_back", "ALTER TABLE stream_tasks ADD COLUMN douyin_auto_switch_back INTEGER NOT NULL DEFAULT 1;"},
 		{"latest_record_path", "ALTER TABLE stream_tasks ADD COLUMN latest_record_path TEXT NOT NULL DEFAULT '';"},
+		{"ended_at", "ALTER TABLE stream_tasks ADD COLUMN ended_at TEXT;"},
 	}
 	existingCols, err := s.tableColumns("stream_tasks")
 	if err != nil {
@@ -855,6 +857,23 @@ func (s *Store) UpdateTaskRuntime(ctx context.Context, id string, runtimeState p
 	return err
 }
 
+// MarkTaskCompleted 将曾经开播过的任务归档为 completed 终态（同时置 desired_state=stopped 并记录 ended_at）。
+func (s *Store) MarkTaskCompleted(ctx context.Context, id string, reconnectCount int, note string) error {
+	nowStr := time.Now().UTC().Format(time.RFC3339Nano)
+	_, err := s.db.ExecContext(ctx, `
+		UPDATE stream_tasks SET
+			desired_state = ?,
+			runtime_state = ?,
+			reconnect_count = ?,
+			last_error = ?,
+			ended_at = ?,
+			last_state_at = ?,
+			updated_at = ?
+		WHERE id = ?
+	`, string(protocol.DesiredStateStopped), string(protocol.TaskStateCompleted), reconnectCount, note, nowStr, nowStr, nowStr, id)
+	return err
+}
+
 // UpdateTaskLatestRecord 持久化抖音任务最新保存的 1 小时录播路径。
 func (s *Store) UpdateTaskLatestRecord(ctx context.Context, id, recordPath string) error {
 	nowStr := time.Now().UTC().Format(time.RFC3339Nano)
@@ -1026,7 +1045,7 @@ const taskSelectCols = `
 	t.loop_enabled, t.copy_codec, t.read_native_rate, t.extra_args_json, t.auto_recover,
 	t.douyin_quality, t.douyin_record_enabled, t.douyin_offline_action, t.douyin_fallback_video, t.douyin_auto_switch_back, t.latest_record_path,
 	t.desired_state, t.runtime_state, t.reconnect_count, t.last_error,
-	t.started_at, t.last_state_at, t.created_at, t.updated_at
+	t.started_at, t.ended_at, t.last_state_at, t.created_at, t.updated_at
 `
 
 func (s *Store) scanNodeSecrets(sc scanner) (NodeSecrets, error) {
@@ -1083,7 +1102,7 @@ func (s *Store) scanTaskSecret(sc scanner, decryptKey bool) (TaskSecret, error) 
 		keyEnc, extraJSON, offlineAction            string
 		loopInt, copyInt, readNativeInt, recoverInt int
 		dyRecInt, dySwitchInt                       int
-		startedAt, lastStateAt                      sql.NullString
+		startedAt, endedAt, lastStateAt             sql.NullString
 		createdStr, updatedStr                      string
 	)
 	err := sc.Scan(
@@ -1093,7 +1112,7 @@ func (s *Store) scanTaskSecret(sc scanner, decryptKey bool) (TaskSecret, error) 
 		&loopInt, &copyInt, &readNativeInt, &extraJSON, &recoverInt,
 		&out.DouyinQuality, &dyRecInt, &offlineAction, &out.DouyinFallbackVideo, &dySwitchInt, &out.LatestRecordPath,
 		&desired, &runtimeState, &out.ReconnectCount, &out.LastError,
-		&startedAt, &lastStateAt, &createdStr, &updatedStr,
+		&startedAt, &endedAt, &lastStateAt, &createdStr, &updatedStr,
 	)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -1119,6 +1138,7 @@ func (s *Store) scanTaskSecret(sc scanner, decryptKey bool) (TaskSecret, error) 
 		out.ExtraArgs = []string{}
 	}
 	out.StartedAt = parseNullTime(startedAt)
+	out.EndedAt = parseNullTime(endedAt)
 	out.LastStateAt = parseNullTime(lastStateAt)
 	out.CreatedAt = parseTime(createdStr)
 	out.UpdatedAt = parseTime(updatedStr)

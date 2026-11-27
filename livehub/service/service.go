@@ -502,11 +502,17 @@ func (s *Service) CreateTask(ctx context.Context, in store.TaskInput) (TaskSaveR
 	}, nil
 }
 
-// UpdateTask 编辑任务：运行中任务禁止修改推流核心参数（仅允许改名称与 auto_recover）。
+// UpdateTask 编辑任务：已完成任务禁止编辑，运行中任务禁止修改推流核心参数（仅允许改名称与 auto_recover）。
 func (s *Service) UpdateTask(ctx context.Context, id string, in store.TaskInput) (TaskSaveResult, error) {
 	existing, err := s.store.GetTaskWithSecret(ctx, id)
 	if err != nil {
 		return TaskSaveResult{}, err
+	}
+	if existing.RuntimeState == protocol.TaskStateCompleted {
+		return TaskSaveResult{}, &ConflictError{
+			Message: "已完成的直播任务不可编辑，请点击“复制”创建新任务",
+			Code:    "TASK_COMPLETED",
+		}
 	}
 
 	isRunning := existing.DesiredState == protocol.DesiredStateRunning || existing.RuntimeState.IsActive()
@@ -624,11 +630,26 @@ func (s *Service) DeleteTask(ctx context.Context, id string, force bool) error {
 	return nil
 }
 
+// RevealTaskStreamKey 按需解密返回单个任务的明文推流码（仅在用户主动点击查看时调用）。
+func (s *Service) RevealTaskStreamKey(ctx context.Context, id string) (string, error) {
+	ts, err := s.store.GetTaskWithSecret(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	return ts.StreamKey, nil
+}
+
 // StartTask 校验推流码、经数据库唯一索引原子防重后下发启动指令给目标 VPS 的 stream-agent。
 func (s *Service) StartTask(ctx context.Context, id string) (TaskView, error) {
 	taskSec, err := s.store.GetTaskWithSecret(ctx, id)
 	if err != nil {
 		return TaskView{}, err
+	}
+	if taskSec.RuntimeState == protocol.TaskStateCompleted {
+		return TaskView{}, &ConflictError{
+			Message: "该推流任务已完成归档，不可再次启动，请点击“复制”新建一场直播任务",
+			Code:    "TASK_COMPLETED",
+		}
 	}
 	if taskSec.StreamKey == "" {
 		return TaskView{}, &ValidationError{Message: "请先在任务编辑中填写 YouTube 推流码（Stream Key）后再开始推流"}
@@ -675,29 +696,39 @@ func (s *Service) StartTask(ctx context.Context, id string) (TaskView, error) {
 	return s.GetTask(ctx, id)
 }
 
-// StopTask 停止推流任务；即使节点暂时离线也会先落库 desired_state=stopped，等节点恢复后由双向巡检补发 stop。
+// StopTask 停止推流任务；若该任务曾实际运行过，则归档为 completed 终态（不可再重启，可复制新建）。
 func (s *Service) StopTask(ctx context.Context, id string) (TaskView, error) {
 	t, err := s.store.GetTask(ctx, id)
 	if err != nil {
 		return TaskView{}, err
 	}
+	wasRun := t.DesiredState == protocol.DesiredStateRunning || t.RuntimeState.IsActive() || t.StartedAt != nil
+
 	if err := s.store.SetTaskDesiredState(ctx, id, protocol.DesiredStateStopped); err != nil {
 		return TaskView{}, err
 	}
 
 	nodeSec, err := s.store.GetNodeWithSecrets(ctx, t.NodeID)
 	if err == nil && nodeSec.Status != protocol.NodeStatusPending {
-		if _, stopErr := s.agent.StopTask(ctx, nodeSec, id); stopErr != nil {
+		if stoppedSt, stopErr := s.agent.StopTask(ctx, nodeSec, id); stopErr != nil {
 			s.logger.Warn("agent stop task failed; reconciler will retry once node is reachable", "task_id", id, "node_id", t.NodeID, "error", stopErr)
-			_ = s.store.AddEvent(ctx, "task", id, "stop_deferred", "warn", "节点暂不可达，已标记停止，节点恢复后将自动补发停止指令: "+stopErr.Error(), "")
+			_ = s.store.AddEvent(ctx, "task", id, "stop_deferred", "warn", "节点暂不可达，已标记结束，节点恢复后将自动补发停止指令: "+stopErr.Error(), "")
+		} else if stoppedSt != nil && stoppedSt.LatestRecordPath != "" && stoppedSt.LatestRecordPath != t.LatestRecordPath {
+			_ = s.store.UpdateTaskLatestRecord(ctx, id, stoppedSt.LatestRecordPath)
 		}
 	}
 
-	_ = s.store.UpdateTaskRuntime(ctx, id, protocol.TaskStateIdle, t.ReconnectCount, "", nil)
+	if wasRun {
+		_ = s.store.MarkTaskCompleted(ctx, id, t.ReconnectCount, "")
+		_ = s.store.AddEvent(ctx, "task", id, "task_completed", "info", fmt.Sprintf("已结束推流任务 %s，已归档为已完成", t.Name), "")
+	} else {
+		_ = s.store.UpdateTaskRuntime(ctx, id, protocol.TaskStateIdle, t.ReconnectCount, "", nil)
+		_ = s.store.AddEvent(ctx, "task", id, "task_stopped", "info", fmt.Sprintf("已停止推流任务 %s", t.Name), "")
+	}
+
 	s.memMu.Lock()
 	delete(s.taskLive, id)
 	s.memMu.Unlock()
-	_ = s.store.AddEvent(ctx, "task", id, "task_stopped", "info", fmt.Sprintf("已停止推流任务 %s", t.Name), "")
 	return s.GetTask(ctx, id)
 }
 
@@ -823,13 +854,12 @@ func (s *Service) reconcileNodeTasks(ctx context.Context, node store.NodeSecrets
 				_ = s.store.UpdateTaskLatestRecord(ctx, dt.ID, at.LatestRecordPath)
 			}
 
-			// 抖音任务因主播下播且策略为 stop/无录播而自动停止：同步 desired_state=stopped，避免被误认为异常重启。
+			// 抖音任务因主播下播且策略为 stop/无录播而自动结束：归档为 completed，避免被误认为异常重启。
 			if dt.DesiredState == protocol.DesiredStateRunning && at.State == protocol.TaskStateIdle && at.Mode == "offline_stopped" {
-				_ = s.store.SetTaskDesiredState(ctx, dt.ID, protocol.DesiredStateStopped)
-				_ = s.store.UpdateTaskRuntime(ctx, dt.ID, protocol.TaskStateIdle, at.ReconnectCount, at.LastError, nil)
+				_ = s.store.MarkTaskCompleted(ctx, dt.ID, at.ReconnectCount, at.LastError)
 				s.clearTaskLive(dt.ID)
-				_ = s.store.AddEvent(ctx, "task", dt.ID, "douyin_offline_stopped", "info",
-					fmt.Sprintf("任务 %s：%s", dt.Name, at.LastError), "")
+				_ = s.store.AddEvent(ctx, "task", dt.ID, "douyin_offline_completed", "info",
+					fmt.Sprintf("任务 %s：%s（已归档为已完成）", dt.Name, at.LastError), "")
 				continue
 			}
 
@@ -837,10 +867,17 @@ func (s *Service) reconcileNodeTasks(ctx context.Context, node store.NodeSecrets
 			if dt.DesiredState == protocol.DesiredStateStopped && at.State.IsActive() {
 				s.logger.Info("reconcile: stopping task desired stopped on livehub", "task_id", dt.ID, "node_id", node.ID)
 				if _, err := s.agent.StopTask(ctx, node, dt.ID); err == nil {
-					_ = s.store.UpdateTaskRuntime(ctx, dt.ID, protocol.TaskStateIdle, dt.ReconnectCount, "", nil)
+					if dt.RuntimeState != protocol.TaskStateCompleted {
+						_ = s.store.UpdateTaskRuntime(ctx, dt.ID, protocol.TaskStateIdle, dt.ReconnectCount, "", nil)
+					}
 					s.clearTaskLive(dt.ID)
 					_ = s.store.AddEvent(ctx, "task", dt.ID, "reconcile_stopped", "info", "双向对账：已向恢复上线的节点补发停止指令", "")
 				}
+				continue
+			}
+
+			// 已完成归档任务不覆盖回 idle。
+			if dt.RuntimeState == protocol.TaskStateCompleted {
 				continue
 			}
 
@@ -870,7 +907,7 @@ func (s *Service) reconcileNodeTasks(ctx context.Context, node store.NodeSecrets
 			} else if dt.RuntimeState != protocol.TaskStateIdle && dt.RuntimeState != protocol.TaskStateError {
 				_ = s.store.UpdateTaskRuntime(ctx, dt.ID, protocol.TaskStateIdle, dt.ReconnectCount, "agent restarted without auto-recover", nil)
 			}
-		} else if dt.RuntimeState != protocol.TaskStateIdle && dt.RuntimeState != protocol.TaskStateError {
+		} else if dt.RuntimeState != protocol.TaskStateIdle && dt.RuntimeState != protocol.TaskStateError && dt.RuntimeState != protocol.TaskStateCompleted {
 			_ = s.store.UpdateTaskRuntime(ctx, dt.ID, protocol.TaskStateIdle, dt.ReconnectCount, dt.LastError, nil)
 		}
 	}

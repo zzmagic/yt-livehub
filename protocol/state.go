@@ -17,6 +17,7 @@ const (
 	TaskStateWaiting      TaskState = "waiting"
 	TaskStateFallback     TaskState = "fallback"
 	TaskStateStopping     TaskState = "stopping"
+	TaskStateCompleted    TaskState = "completed"
 	TaskStateError        TaskState = "error"
 )
 

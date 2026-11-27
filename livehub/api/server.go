@@ -82,6 +82,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/tasks/{id}", s.requireAuth(s.handleGetTask))
 	s.mux.HandleFunc("PUT /api/v1/tasks/{id}", s.requireAuth(s.handleUpdateTask))
 	s.mux.HandleFunc("DELETE /api/v1/tasks/{id}", s.requireAuth(s.handleDeleteTask))
+	s.mux.HandleFunc("GET /api/v1/tasks/{id}/stream-key", s.requireAuth(s.handleRevealStreamKey))
 	s.mux.HandleFunc("POST /api/v1/tasks/{id}/start", s.requireAuth(s.handleStartTask))
 	s.mux.HandleFunc("POST /api/v1/tasks/{id}/stop", s.requireAuth(s.handleStopTask))
 
@@ -493,6 +494,15 @@ func (s *Server) handleStopTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, t)
+}
+
+func (s *Server) handleRevealStreamKey(w http.ResponseWriter, r *http.Request) {
+	key, err := s.svc.RevealTaskStreamKey(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"stream_key": key})
 }
 
 func decodeJSON(r *http.Request, dst any) error {

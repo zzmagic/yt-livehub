@@ -9,6 +9,7 @@
     videos: [],
     transfers: [],
     selectedVideoNode: '',
+    revealedKeys: {},
     activeXHRs: {},
     videoPollTimer: null,
     timer: null,
@@ -191,7 +192,8 @@
       offline: ['border-red-200 bg-red-50 text-red-700', 'bg-red-500', '离线', false],
       deploy_failed: ['border-red-200 bg-red-50 text-red-700', 'bg-red-500', '部署失败', false],
       error: ['border-red-200 bg-red-50 text-red-700', 'bg-red-500', '错误', false],
-      idle: ['border-neutral-200 bg-neutral-100/80 text-neutral-600', 'bg-neutral-400', '待机', false],
+      completed: ['border-neutral-200 bg-neutral-100 text-neutral-700', 'bg-neutral-500', '已完成', false],
+      idle: ['border-neutral-200 bg-white text-neutral-600', 'bg-neutral-300', '待开播', false],
       pending: ['border-neutral-200 bg-neutral-100/80 text-neutral-600', 'bg-neutral-400', '未部署', false],
     };
     const [cls, dotCls, label, pulse] = map[s] || ['border-neutral-200 bg-neutral-100 text-neutral-600', 'bg-neutral-400', s || '-', false];
@@ -370,7 +372,8 @@
       const isRunning = t.desired_state === 'running' || ['starting', 'streaming', 'reconnecting', 'waiting', 'fallback'].includes(t.runtime_state);
       if (state.taskFilter === 'active' && !isRunning) return false;
       if (state.taskFilter === 'error' && t.runtime_state !== 'error') return false;
-      if (state.taskFilter === 'idle' && (isRunning || t.runtime_state === 'error')) return false;
+      if (state.taskFilter === 'completed' && t.runtime_state !== 'completed') return false;
+      if (state.taskFilter === 'idle' && (isRunning || t.runtime_state === 'error' || t.runtime_state === 'completed')) return false;
       if (!q) return true;
       const hay = `${t.name} ${t.node_name || ''} ${t.source_path} ${t.anchor_name || ''} ${t.room_title || ''}`.toLowerCase();
       return hay.includes(q);
@@ -410,13 +413,28 @@
     }
 
     tb.innerHTML = filtered.map((t) => {
-      const isRunning = t.desired_state === 'running' || ['starting', 'streaming', 'reconnecting', 'waiting', 'fallback'].includes(t.runtime_state);
-      const rate = t.bitrate_kbps > 0
-        ? `<div>${t.bitrate_kbps.toFixed(0)} kbps ${t.fps ? '· ' + t.fps.toFixed(0) + 'fps' : ''}</div><div class="text-[11px] text-neutral-400">${fmtUptime(t.uptime_sec)}</div>`
-        : `<span class="text-neutral-400">${t.uptime_sec > 0 ? fmtUptime(t.uptime_sec) : '-'}</span>`;
+      const isCompleted = t.runtime_state === 'completed';
+      const isRunning = !isCompleted && (t.desired_state === 'running' || ['starting', 'streaming', 'reconnecting', 'waiting', 'fallback'].includes(t.runtime_state));
 
+      let rate;
+      if (isCompleted) {
+        rate = t.ended_at
+          ? `<div class="text-[11px] text-neutral-500">结束于</div><div class="text-[11px] text-neutral-400">${fmtTime(t.ended_at)}</div>`
+          : `<span class="text-neutral-400">已归档</span>`;
+      } else if (t.bitrate_kbps > 0) {
+        rate = `<div>${t.bitrate_kbps.toFixed(0)} kbps ${t.fps ? '· ' + t.fps.toFixed(0) + 'fps' : ''}</div><div class="text-[11px] text-neutral-400">${fmtUptime(t.uptime_sec)}</div>`;
+      } else {
+        rate = `<span class="text-neutral-400">${t.uptime_sec > 0 ? fmtUptime(t.uptime_sec) : '-'}</span>`;
+      }
+
+      const revealed = state.revealedKeys[t.id];
+      const eyeOpenSvg = `<svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>`;
+      const eyeOffSvg = `<svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" x2="22" y1="2" y2="22"/></svg>`;
       const keyCell = t.has_stream_key
-        ? `<span class="font-mono text-xs text-neutral-600">${esc(t.stream_key_masked)}</span>`
+        ? `<div class="inline-flex items-center gap-1.5">
+            <span class="font-mono text-xs ${revealed ? 'select-all text-neutral-900' : 'text-neutral-600'}">${esc(revealed || t.stream_key_masked)}</span>
+            <button type="button" onclick="app.toggleRevealKey('${t.id}')" class="rounded p-1 text-neutral-400 transition hover:bg-neutral-100 hover:text-neutral-800" title="${revealed ? '隐藏推流码' : '显示推流码'}" aria-label="${revealed ? '隐藏推流码' : '显示推流码'}">${revealed ? eyeOffSvg : eyeOpenSvg}</button>
+          </div>`
         : `<span class="inline-flex rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-700">未填推流码</span>`;
 
       const metaLine = t.source_type === 'douyin'
@@ -433,13 +451,23 @@
         : '';
 
       const errHint = t.last_error
-        ? `<button type="button" onclick="app.showTaskLog('${t.id}')" class="mt-1 block max-w-[240px] truncate text-left text-[11px] text-red-600 hover:underline" title="${esc(t.last_error)}">⚠ ${esc(t.last_error)}</button>`
+        ? `<button type="button" onclick="app.showTaskLog('${t.id}')" class="mt-1 block max-w-[240px] truncate text-left text-[11px] ${isCompleted ? 'text-neutral-500' : 'text-red-600'} hover:underline" title="${esc(t.last_error)}">${isCompleted ? '' : '⚠ '}${esc(t.last_error)}</button>`
         : '';
 
+      const primaryBtns = isCompleted
+        ? `<button type="button" class="rounded-lg bg-neutral-900 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-neutral-800" onclick="app.duplicateTask('${t.id}')">复制</button>`
+        : (isRunning
+          ? `<button type="button" class="rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-medium text-red-600 transition hover:bg-red-100" onclick="app.stopTask('${t.id}')">结束</button>
+             <button type="button" class="rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-xs font-medium text-neutral-700 transition hover:bg-neutral-50" onclick="app.duplicateTask('${t.id}')">复制</button>
+             <button type="button" class="rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-xs font-medium text-neutral-700 transition hover:bg-neutral-50" onclick="app.openTaskModal('${t.id}')">编辑</button>`
+          : `<button type="button" class="rounded-lg bg-neutral-900 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-neutral-800" onclick="app.startTask('${t.id}')">启动</button>
+             <button type="button" class="rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-xs font-medium text-neutral-700 transition hover:bg-neutral-50" onclick="app.duplicateTask('${t.id}')">复制</button>
+             <button type="button" class="rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-xs font-medium text-neutral-700 transition hover:bg-neutral-50" onclick="app.openTaskModal('${t.id}')">编辑</button>`);
+
       return `
-        <tr class="transition hover:bg-neutral-50/70">
+        <tr class="transition hover:bg-neutral-50/70 ${isCompleted ? 'bg-neutral-50/35' : ''}">
           <td class="px-5 py-4 align-middle">
-            <div class="font-medium text-neutral-900">${esc(t.name)}</div>
+            <div class="font-medium ${isCompleted ? 'text-neutral-600' : 'text-neutral-900'}">${esc(t.name)}</div>
             <div class="mt-0.5 text-xs text-neutral-500">${esc(metaLine)}</div>
             ${recordHint}
             ${errHint}
@@ -455,10 +483,7 @@
           <td class="px-4 py-4 align-middle font-mono text-xs text-neutral-600">${t.reconnect_count}</td>
           <td class="px-5 py-4 align-middle text-right">
             <div class="inline-flex flex-wrap justify-end gap-1.5">
-              ${isRunning
-                ? `<button type="button" class="rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-medium text-red-600 transition hover:bg-red-100" onclick="app.stopTask('${t.id}')">停止</button>`
-                : `<button type="button" class="rounded-lg bg-neutral-900 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-neutral-800" onclick="app.startTask('${t.id}')">启动</button>`}
-              <button type="button" class="rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-xs font-medium text-neutral-700 transition hover:bg-neutral-50" onclick="app.openTaskModal('${t.id}')">编辑</button>
+              ${primaryBtns}
               <button type="button" class="rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-xs font-medium text-neutral-500 transition hover:border-red-200 hover:bg-red-50 hover:text-red-600" onclick="app.deleteTask('${t.id}', ${isRunning})">删除</button>
             </div>
           </td>
@@ -831,6 +856,7 @@
       $('task-form-warn').classList.add('hidden');
       $('file-check-result').classList.add('hidden');
       $('task-id').value = id;
+      setTaskKeyVisibility(false);
 
       const sel = $('task-node-id');
       sel.innerHTML = state.nodes.length
@@ -877,6 +903,47 @@
 
       loadTaskVideoPicker($('task-node-id').value);
       openDialog('task-dialog');
+    },
+
+    duplicateTask(id) {
+      const t = state.tasks.find((x) => x.id === id);
+      if (!t) return;
+      app.openTaskModal('', t.source_type || 'local_file');
+      $('task-modal-title').textContent = '复制并新建推流任务';
+      const baseName = t.name.replace(/\s*-\s*新场次$/, '');
+      $('task-name').value = `${baseName} - 新场次`;
+      $('task-node-id').value = t.node_id;
+      $('task-source-path').value = t.source_path;
+      $('task-rtmp-url').value = t.rtmp_url;
+      $('task-stream-key').value = '';
+      $('task-key-hint').textContent = '（已清空旧推流码，请填入新一场直播的推流码）';
+      $('task-loop').checked = !!t.loop_enabled;
+      $('task-copy').checked = !!t.copy_codec;
+      $('task-read-native').checked = !!t.read_native_rate;
+      $('task-auto-recover').checked = !!t.auto_recover;
+      $('task-extra-args').value = (t.extra_args || []).join(' ');
+      $('task-douyin-quality').value = t.douyin_quality || 'ORIGIN';
+      $('task-douyin-offline').value = t.douyin_offline_action || 'stop';
+      $('task-douyin-fallback-video').value = t.douyin_fallback_video || '';
+      $('task-douyin-record').checked = t.douyin_record_enabled !== false;
+      $('task-douyin-switch-back').checked = t.douyin_auto_switch_back !== false;
+      setTaskSourceType(t.source_type || 'local_file');
+      loadTaskVideoPicker(t.node_id);
+    },
+
+    async toggleRevealKey(id) {
+      if (state.revealedKeys[id]) {
+        delete state.revealedKeys[id];
+        renderTasks();
+        return;
+      }
+      try {
+        const res = await api(`/api/v1/tasks/${id}/stream-key`);
+        state.revealedKeys[id] = res.stream_key || '';
+        renderTasks();
+      } catch (e) {
+        toast(`获取推流码失败：${e.message}`, 'err');
+      }
     },
 
     createTaskFromVideo(name, fullPath) {
@@ -1277,6 +1344,19 @@
       $('douyin-settings-error').textContent = err.message;
       $('douyin-settings-error').classList.remove('hidden');
     }
+  });
+
+  function setTaskKeyVisibility(visible) {
+    const input = $('task-stream-key');
+    if (!input) return;
+    input.type = visible ? 'text' : 'password';
+    $('icon-key-eye-open').classList.toggle('hidden', visible);
+    $('icon-key-eye-off').classList.toggle('hidden', !visible);
+  }
+
+  $('btn-toggle-key-input').addEventListener('click', () => {
+    const input = $('task-stream-key');
+    setTaskKeyVisibility(input.type === 'password');
   });
 
   // 节点与任务表单提交
