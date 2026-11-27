@@ -431,6 +431,20 @@ func (s *Store) UpdateNodeStatus(ctx context.Context, id string, status protocol
 	return err
 }
 
+// ResetStuckDeployingNodes 在控制端重启时，将上次异常中断遗留在 deploying 状态的节点重置，防止界面永久卡死。
+func (s *Store) ResetStuckDeployingNodes(ctx context.Context) (int64, error) {
+	nowStr := time.Now().UTC().Format(time.RFC3339Nano)
+	res, err := s.db.ExecContext(ctx, `
+		UPDATE vps_nodes
+		SET status = ?, last_deploy_error = '上次部署因控制端退出而中断，请重新部署', updated_at = ?
+		WHERE status = ?
+	`, string(protocol.NodeStatusDeployFailed), nowStr, string(protocol.NodeStatusDeploying))
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
 // UpdateNodeDeployResult 更新节点最近一次 SSH 自动部署结果。
 func (s *Store) UpdateNodeDeployResult(ctx context.Context, id string, status protocol.NodeStatus, agentVersion, ffmpegVersion, deployErr string) error {
 	now := time.Now().UTC()

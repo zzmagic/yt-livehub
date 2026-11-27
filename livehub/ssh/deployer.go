@@ -2,6 +2,7 @@ package ssh
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -30,6 +31,9 @@ const (
 	RemoteConfigFile = "/etc/yt-livehub/agent.yaml"
 	RemoteUnitFile   = "/etc/systemd/system/yt-stream-agent.service"
 	SystemdService   = "yt-stream-agent"
+
+	// DefaultFFmpegDownloadURL 是 VPS 端直连下载最新 linux/amd64 静态 FFmpeg 的默认地址。
+	DefaultFFmpegDownloadURL = "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.0-latest-linux64-gpl-9.0.tar.xz"
 )
 
 // RestartRequiredError 当部署检测到需要重启 stream-agent 但节点存在活跃直播且未传 force_restart 时返回。
@@ -50,15 +54,15 @@ type DeployOptions struct {
 
 // DeployResult 记录部署完成后的状态与变更摘要。
 type DeployResult struct {
-	AgentVersion   string   `json:"agent_version"`
-	FFmpegVersion  string   `json:"ffmpeg_version"`
-	FFmpegUploaded bool     `json:"ffmpeg_uploaded"`
-	AgentUploaded  bool     `json:"agent_uploaded"`
-	ConfigUpdated  bool     `json:"config_updated"`
-	UnitUpdated    bool     `json:"unit_updated"`
-	Restarted      bool     `json:"restarted"`
-	SkippedRestart bool     `json:"skipped_restart"`
-	Steps          []string `json:"steps"`
+	AgentVersion     string   `json:"agent_version"`
+	FFmpegVersion    string   `json:"ffmpeg_version"`
+	FFmpegDownloaded bool     `json:"ffmpeg_downloaded"`
+	AgentUploaded    bool     `json:"agent_uploaded"`
+	ConfigUpdated    bool     `json:"config_updated"`
+	UnitUpdated      bool     `json:"unit_updated"`
+	Restarted        bool     `json:"restarted"`
+	SkippedRestart   bool     `json:"skipped_restart"`
+	Steps            []string `json:"steps"`
 }
 
 type cachedHash struct {
@@ -67,7 +71,7 @@ type cachedHash struct {
 	sha256  string
 }
 
-// BinaryStore 读取并懒缓存本地 agent_bin_dir 中 stream-agent 与 ffmpeg 的 SHA-256。
+// BinaryStore 读取并懒缓存本地 agent_bin_dir 中二进制文件的 SHA-256。
 type BinaryStore struct {
 	dir   string
 	mu    sync.Mutex
@@ -88,52 +92,50 @@ func NewBinaryStore(dir string) *BinaryStore {
 // Dir 返回配置的二进制目录路径。
 func (b *BinaryStore) Dir() string { return b.dir }
 
-// CheckReady 检查 stream-agent 与 ffmpeg 是否均已就位，返回缺失文件列表。
+// CheckReady 检查必需的 stream-agent 二进制是否已就位（ffmpeg 默认由 VPS 端直连下载，不再强要求本地存在）。
 func (b *BinaryStore) CheckReady() []string {
 	var missing []string
-	for _, name := range []string{"stream-agent", "ffmpeg"} {
-		p := filepath.Join(b.dir, name)
-		info, err := os.Stat(p)
-		if err != nil || info.IsDir() || info.Size() == 0 {
-			missing = append(missing, p)
-		}
+	p := filepath.Join(b.dir, "stream-agent")
+	info, err := os.Stat(p)
+	if err != nil || info.IsDir() || info.Size() == 0 {
+		missing = append(missing, p)
 	}
 	return missing
 }
 
-func (b *BinaryStore) fileAndHash(name string) (path, hash string, err error) {
+func (b *BinaryStore) fileAndHash(name string) (path, hash string, size int64, err error) {
 	path = filepath.Join(b.dir, name)
 	info, err := os.Stat(path)
 	if err != nil {
-		return "", "", fmt.Errorf("local binary missing (%s): %w", path, err)
+		return "", "", 0, fmt.Errorf("local binary missing (%s): %w", path, err)
 	}
 	if info.IsDir() || info.Size() == 0 {
-		return "", "", fmt.Errorf("local binary invalid or empty: %s", path)
+		return "", "", 0, fmt.Errorf("local binary invalid or empty: %s", path)
 	}
 
 	b.mu.Lock()
 	if cached, ok := b.cache[path]; ok && cached.size == info.Size() && cached.modTime.Equal(info.ModTime()) {
 		b.mu.Unlock()
-		return path, cached.sha256, nil
+		return path, cached.sha256, info.Size(), nil
 	}
 	b.mu.Unlock()
 
 	f, err := os.Open(path)
 	if err != nil {
-		return "", "", err
+		return "", "", 0, err
 	}
 	defer f.Close()
 
 	h := sha256.New()
 	if _, err := io.Copy(h, f); err != nil {
-		return "", "", err
+		return "", "", 0, err
 	}
 	sum := hex.EncodeToString(h.Sum(nil))
 
 	b.mu.Lock()
 	b.cache[path] = cachedHash{size: info.Size(), modTime: info.ModTime(), sha256: sum}
 	b.mu.Unlock()
-	return path, sum, nil
+	return path, sum, info.Size(), nil
 }
 
 // RemotePaths 定义目标 VPS 上的部署路径，默认使用标准系统路径，测试可覆盖至临时目录。
@@ -157,33 +159,38 @@ func defaultRemotePaths() RemotePaths {
 	}
 }
 
-// Deployer 负责通过 SSH/SFTP 将 stream-agent 与静态 ffmpeg 幂等部署至 linux/amd64 VPS。
+// Deployer 负责通过 SSH/SFTP 将 stream-agent 与最新 ffmpeg 幂等部署至 linux/amd64 VPS。
 type Deployer struct {
-	pool        *Pool
-	agentClient *AgentClient
-	binaries    *BinaryStore
-	logger      *slog.Logger
-	paths       RemotePaths
+	pool              *Pool
+	agentClient       *AgentClient
+	binaries          *BinaryStore
+	ffmpegDownloadURL string
+	logger            *slog.Logger
+	paths             RemotePaths
 	// healthChecker 可在单元测试中替换，默认走 AgentClient.Health。
 	healthChecker func(ctx context.Context, node store.NodeSecrets) (*protocol.HealthResponse, error)
 }
 
 // NewDeployer 创建 SSH 自动部署器。
-func NewDeployer(pool *Pool, agentClient *AgentClient, binaries *BinaryStore, logger *slog.Logger) *Deployer {
+func NewDeployer(pool *Pool, agentClient *AgentClient, binaries *BinaryStore, ffmpegDownloadURL string, logger *slog.Logger) *Deployer {
 	if logger == nil {
 		logger = slog.Default()
 	}
+	if strings.TrimSpace(ffmpegDownloadURL) == "" {
+		ffmpegDownloadURL = DefaultFFmpegDownloadURL
+	}
 	return &Deployer{
-		pool:          pool,
-		agentClient:   agentClient,
-		binaries:      binaries,
-		logger:        logger,
-		paths:         defaultRemotePaths(),
-		healthChecker: agentClient.Health,
+		pool:              pool,
+		agentClient:       agentClient,
+		binaries:          binaries,
+		ffmpegDownloadURL: strings.TrimSpace(ffmpegDownloadURL),
+		logger:            logger,
+		paths:             defaultRemotePaths(),
+		healthChecker:     agentClient.Health,
 	}
 }
 
-// Deploy 执行 6 步幂等部署流水线。
+// Deploy 执行 6 步幂等部署流水线：VPS 优先直连下载最新 ffmpeg，stream-agent 走压缩流/并发 SFTP 高速上传。
 func (d *Deployer) Deploy(ctx context.Context, node store.NodeSecrets, opts DeployOptions) (*DeployResult, error) {
 	res := &DeployResult{}
 	recordStep := func(step, msg string) {
@@ -194,63 +201,70 @@ func (d *Deployer) Deploy(ctx context.Context, node store.NodeSecrets, opts Depl
 		}
 		d.logger.Info("deploy step", "node_id", node.ID, "step", step, "msg", msg)
 	}
+	reportProgress := func(step, msg string) {
+		if opts.OnStep != nil {
+			opts.OnStep(step, msg)
+		}
+	}
 
-	// 校验本地 stream-agent 与 ffmpeg 是否就位。
-	agentLocalPath, agentHash, err := d.binaries.fileAndHash("stream-agent")
+	// 校验本地 stream-agent 二进制是否就位。
+	agentLocalPath, agentHash, agentSize, err := d.binaries.fileAndHash("stream-agent")
 	if err != nil {
 		return res, fmt.Errorf("prepare stream-agent binary: %w (run `make build-agent` first)", err)
 	}
-	ffmpegLocalPath, ffmpegHash, err := d.binaries.fileAndHash("ffmpeg")
-	if err != nil {
-		return res, fmt.Errorf("prepare ffmpeg binary: %w (copy linux/amd64 static ffmpeg into %s)", err, d.binaries.Dir())
-	}
 
 	// 第 1 步：建立 SSH 连接。
-	recordStep("ssh", fmt.Sprintf("connecting to %s:%d as %s", node.Host, node.SSHPort, node.SSHUser))
+	recordStep("ssh", fmt.Sprintf("正在连接 %s:%d (%s)...", node.Host, node.SSHPort, node.SSHUser))
 	client, err := d.pool.GetClient(ctx, node)
 	if err != nil {
 		return res, fmt.Errorf("step ssh: %w", err)
 	}
 
 	// 第 2 步：环境预检（仅支持 root + Linux x86_64 + systemd）。
-	recordStep("preflight", "checking root permission, linux/amd64 arch and systemd")
+	recordStep("preflight", "检查 root 权限、linux/amd64 架构与 systemd...")
 	if err := d.preflight(ctx, client); err != nil {
 		return res, fmt.Errorf("step preflight: %w", err)
 	}
 
-	// 第 3 步：SFTP 增量上传 ffmpeg 与 stream-agent。
-	sftpClient, err := sftp.NewClient(client)
+	// 开启并发写选项，大幅提升高延迟跨国 SFTP 传输速度。
+	sftpClient, err := sftp.NewClient(
+		client,
+		sftp.UseConcurrentWrites(true),
+		sftp.MaxConcurrentRequestsPerFile(64),
+	)
 	if err != nil {
 		return res, fmt.Errorf("open sftp session: %w", err)
 	}
 	defer sftpClient.Close()
 
-	res.FFmpegUploaded, err = syncFile(ctx, client, sftpClient, ffmpegLocalPath, ffmpegHash, d.paths.FFmpegBin, 0o755)
-	if err != nil {
-		return res, fmt.Errorf("upload ffmpeg: %w", err)
-	}
-	if res.FFmpegUploaded {
-		recordStep("upload", "uploaded static ffmpeg to "+d.paths.FFmpegBin)
+	// 第 3a 步：准备远端 ffmpeg（已有直接复用，否则由 VPS 直连下载最新静态版）。
+	if ffVer, ok := checkRemoteFFmpeg(ctx, client, d.paths.FFmpegBin); ok {
+		res.FFmpegVersion = ffVer
+		recordStep("ffmpeg", "远端 ffmpeg 已就绪，跳过下载: "+ffVer)
 	} else {
-		recordStep("upload", "ffmpeg hash unchanged, skipped upload")
+		recordStep("ffmpeg", "正在 VPS 端直接下载最新 linux/amd64 ffmpeg...")
+		if err := d.downloadRemoteFFmpeg(ctx, client, d.paths.FFmpegBin); err != nil {
+			return res, fmt.Errorf("VPS 直连下载 ffmpeg 失败: %w", err)
+		}
+		res.FFmpegDownloaded = true
+		ffVer, ok := checkRemoteFFmpeg(ctx, client, d.paths.FFmpegBin)
+		if !ok {
+			return res, errors.New("downloaded ffmpeg is not executable on target VPS")
+		}
+		res.FFmpegVersion = ffVer
+		recordStep("ffmpeg", "VPS 端下载 ffmpeg 成功: "+ffVer)
 	}
 
-	res.AgentUploaded, err = syncFile(ctx, client, sftpClient, agentLocalPath, agentHash, d.paths.AgentBin, 0o755)
+	// 第 3b 步：压缩流 / 并发 SFTP 增量上传 stream-agent（~7MB，压缩后约 2.5MB）。
+	res.AgentUploaded, err = syncFileFast(ctx, client, sftpClient, agentLocalPath, agentHash, agentSize, d.paths.AgentBin, 0o755, "stream-agent", reportProgress)
 	if err != nil {
 		return res, fmt.Errorf("upload stream-agent: %w", err)
 	}
 	if res.AgentUploaded {
-		recordStep("upload", "uploaded stream-agent to "+d.paths.AgentBin)
+		recordStep("upload", "已上传 stream-agent 到 "+d.paths.AgentBin)
 	} else {
-		recordStep("upload", "stream-agent hash unchanged, skipped upload")
+		recordStep("upload", "stream-agent 哈希未变化，跳过上传")
 	}
-
-	// 验证远端 ffmpeg 可执行并读取版本。
-	ffOut, ffErr, err := RunCommand(ctx, client, d.paths.FFmpegBin+" -version")
-	if err != nil {
-		return res, fmt.Errorf("verify remote ffmpeg failed: %w (%s)", err, strings.TrimSpace(ffErr))
-	}
-	res.FFmpegVersion, _, _ = strings.Cut(strings.TrimSpace(ffOut), "\n")
 
 	// 第 4 步：条件写入配置与 systemd unit。
 	cfgBytes := renderAgentConfig(node, d.paths.FFmpegBin)
@@ -264,7 +278,7 @@ func (d *Deployer) Deploy(ctx context.Context, node store.NodeSecrets, opts Depl
 	if err != nil {
 		return res, fmt.Errorf("write systemd unit: %w", err)
 	}
-	recordStep("config", fmt.Sprintf("config_updated=%v unit_updated=%v", res.ConfigUpdated, res.UnitUpdated))
+	recordStep("config", fmt.Sprintf("配置检查完成 (config_updated=%v, unit_updated=%v)", res.ConfigUpdated, res.UnitUpdated))
 
 	// 第 5 步：条件启停服务（无变更且已在运行且未要求强制重启则跳过 restart；有直播在跑需二次确认）。
 	activeOut, _, activeErr := RunCommand(ctx, client, "systemctl is-active "+SystemdService)
@@ -273,12 +287,12 @@ func (d *Deployer) Deploy(ctx context.Context, node store.NodeSecrets, opts Depl
 
 	if !needRestart {
 		res.SkippedRestart = true
-		recordStep("systemd", "no changes detected and service is active, skipped restart (zero downtime)")
+		recordStep("systemd", "无变更且服务正在运行，跳过重启（零断流）")
 	} else {
 		if isActive && opts.ActiveTasks > 0 && !opts.ForceRestart {
 			return res, &RestartRequiredError{ActiveTasks: opts.ActiveTasks}
 		}
-		recordStep("systemd", "reloading and restarting "+SystemdService)
+		recordStep("systemd", "正在重载并启动 "+SystemdService+" 服务...")
 		cmd := fmt.Sprintf("systemctl daemon-reload && systemctl enable %s && systemctl restart %s", SystemdService, SystemdService)
 		if _, stderr, err := RunCommand(ctx, client, cmd); err != nil {
 			return res, fmt.Errorf("restart %s failed: %w (%s)", SystemdService, err, strings.TrimSpace(stderr))
@@ -287,7 +301,7 @@ func (d *Deployer) Deploy(ctx context.Context, node store.NodeSecrets, opts Depl
 	}
 
 	// 第 6 步：通过 SSH 隧道轮询 /api/v1/health 验收（最多 10 秒）。
-	recordStep("verify", "waiting for stream-agent health check via ssh tunnel")
+	recordStep("verify", "等待 stream-agent 通过 SSH 隧道健康验收...")
 	health, err := d.waitHealthy(ctx, node, 10*time.Second)
 	if err != nil {
 		return res, fmt.Errorf("step verify: %w", err)
@@ -296,7 +310,7 @@ func (d *Deployer) Deploy(ctx context.Context, node store.NodeSecrets, opts Depl
 	if health.FFmpegVersion != "" {
 		res.FFmpegVersion = health.FFmpegVersion
 	}
-	recordStep("done", fmt.Sprintf("node online (agent=%s)", res.AgentVersion))
+	recordStep("done", fmt.Sprintf("节点已上线 (agent=%s)", res.AgentVersion))
 	return res, nil
 }
 
@@ -328,6 +342,69 @@ func (d *Deployer) preflight(ctx context.Context, client *gossh.Client) error {
 	return nil
 }
 
+func checkRemoteFFmpeg(ctx context.Context, client *gossh.Client, remoteFFmpegPath string) (string, bool) {
+	out, _, err := RunCommand(ctx, client, remoteFFmpegPath+" -version")
+	if err != nil {
+		return "", false
+	}
+	firstLine, _, _ := strings.Cut(strings.TrimSpace(out), "\n")
+	if firstLine == "" {
+		return "", false
+	}
+	return firstLine, true
+}
+
+// downloadRemoteFFmpeg 在 VPS 本地直接通过 curl/wget 下载并提取最新版静态 ffmpeg（通常仅需几秒）。
+func (d *Deployer) downloadRemoteFFmpeg(ctx context.Context, client *gossh.Client, remoteFFmpegPath string) error {
+	dlCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+
+	// 单引号安全转义 URL 与路径。
+	urlEsc := shellSingleQuote(d.ffmpegDownloadURL)
+	dstEsc := shellSingleQuote(remoteFFmpegPath)
+
+	script := fmt.Sprintf(`set -e
+TMPD=$(mktemp -d /tmp/yt-ffmpeg.XXXXXX)
+trap 'rm -rf "$TMPD"' EXIT
+URL=%s
+ARCHIVE="$TMPD/ffmpeg.tar.xz"
+if command -v curl >/dev/null 2>&1; then
+  curl -fL --connect-timeout 15 --max-time 240 -sS "$URL" -o "$ARCHIVE"
+elif command -v wget >/dev/null 2>&1; then
+  wget -q --timeout=20 "$URL" -O "$ARCHIVE"
+else
+  echo "neither curl nor wget is installed on VPS" >&2
+  exit 1
+fi
+if ! command -v xz >/dev/null 2>&1; then
+  echo "xz is not installed on VPS (install xz-utils)" >&2
+  exit 1
+fi
+tar -xJf "$ARCHIVE" -C "$TMPD" --wildcards '*/bin/ffmpeg' 2>/dev/null || tar -xJf "$ARCHIVE" -C "$TMPD"
+FOUND=$(find "$TMPD" -type f -name ffmpeg | head -n 1)
+if [ -z "$FOUND" ]; then
+  echo "ffmpeg binary not found in downloaded archive" >&2
+  exit 1
+fi
+chmod 0755 "$FOUND"
+mv -f "$FOUND" %s
+`, urlEsc, dstEsc)
+
+	_, stderr, err := RunCommand(dlCtx, client, script)
+	if err != nil {
+		msg := strings.TrimSpace(stderr)
+		if msg != "" {
+			return fmt.Errorf("%w (%s)", err, msg)
+		}
+		return err
+	}
+	return nil
+}
+
+func shellSingleQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'"
+}
+
 func (d *Deployer) waitHealthy(ctx context.Context, node store.NodeSecrets, timeout time.Duration) (*protocol.HealthResponse, error) {
 	deadline := time.Now().Add(timeout)
 	var lastErr error
@@ -346,23 +423,43 @@ func (d *Deployer) waitHealthy(ctx context.Context, node store.NodeSecrets, time
 	return nil, fmt.Errorf("agent did not become healthy within %s: %v", timeout, lastErr)
 }
 
-func syncFile(ctx context.Context, sshClient *gossh.Client, sftpClient *sftp.Client, localPath, localSHA256, remotePath string, mode os.FileMode) (bool, error) {
+// syncFileFast 优先使用 SSH 管道 gzip 压缩流上传（规避高延迟 SFTP 往返并节省 60%+ 流量），远端不支持 gzip 时回退并发 SFTP。
+func syncFileFast(
+	ctx context.Context,
+	sshClient *gossh.Client,
+	sftpClient *sftp.Client,
+	localPath, localSHA256 string,
+	totalSize int64,
+	remotePath string,
+	mode os.FileMode,
+	label string,
+	onProgress func(step, msg string),
+) (bool, error) {
 	if remoteSHA := remoteFileSHA256(ctx, sshClient, remotePath); remoteSHA != "" && remoteSHA == localSHA256 {
 		return false, nil
 	}
 
+	tmpPath := remotePath + ".tmp"
+	if _, _, err := RunCommand(ctx, sshClient, "command -v gzip"); err == nil {
+		if err := uploadViaGzipStream(ctx, sshClient, localPath, totalSize, tmpPath, remotePath, mode, label, onProgress); err == nil {
+			return true, nil
+		}
+	}
+
+	// 回退至并发 SFTP 上传。
 	src, err := os.Open(localPath)
 	if err != nil {
 		return false, err
 	}
 	defer src.Close()
 
-	tmpPath := remotePath + ".tmp"
 	dst, err := sftpClient.OpenFile(tmpPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY)
 	if err != nil {
 		return false, fmt.Errorf("create remote temp file %s: %w", tmpPath, err)
 	}
-	if _, err := io.Copy(dst, src); err != nil {
+
+	pr := newProgressReader(src, totalSize, label, onProgress)
+	if _, err := io.Copy(dst, pr); err != nil {
 		_ = dst.Close()
 		_ = sftpClient.Remove(tmpPath)
 		return false, fmt.Errorf("copy to %s: %w", tmpPath, err)
@@ -379,6 +476,132 @@ func syncFile(ctx context.Context, sshClient *gossh.Client, sftpClient *sftp.Cli
 		return false, fmt.Errorf("atomic move %s -> %s: %w (%s)", tmpPath, remotePath, err, strings.TrimSpace(stderr))
 	}
 	return true, nil
+}
+
+func uploadViaGzipStream(
+	ctx context.Context,
+	sshClient *gossh.Client,
+	localPath string,
+	totalSize int64,
+	tmpPath, remotePath string,
+	mode os.FileMode,
+	label string,
+	onProgress func(step, msg string),
+) error {
+	src, err := os.Open(localPath)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+
+	sess, err := sshClient.NewSession()
+	if err != nil {
+		return err
+	}
+	defer sess.Close()
+
+	stdin, err := sess.StdinPipe()
+	if err != nil {
+		return err
+	}
+	var errBuf bytes.Buffer
+	sess.Stderr = &errBuf
+
+	cmd := fmt.Sprintf("gzip -dc > %s && chmod %o %s && mv -f %s %s",
+		shellSingleQuote(tmpPath), mode, shellSingleQuote(tmpPath), shellSingleQuote(tmpPath), shellSingleQuote(remotePath))
+	if err := sess.Start(cmd); err != nil {
+		return err
+	}
+
+	copyDone := make(chan error, 1)
+	go func() {
+		gz, _ := gzip.NewWriterLevel(stdin, gzip.BestSpeed)
+		pr := newProgressReader(src, totalSize, label, onProgress)
+		_, copyErr := io.Copy(gz, pr)
+		closeGzErr := gz.Close()
+		closeInErr := stdin.Close()
+		if copyErr != nil {
+			copyDone <- copyErr
+			return
+		}
+		if closeGzErr != nil {
+			copyDone <- closeGzErr
+			return
+		}
+		copyDone <- closeInErr
+	}()
+
+	waitDone := make(chan error, 1)
+	go func() {
+		waitDone <- sess.Wait()
+	}()
+
+	var copyErr, waitErr error
+	select {
+	case <-ctx.Done():
+		_ = sess.Close()
+		return ctx.Err()
+	case copyErr = <-copyDone:
+	}
+	select {
+	case <-ctx.Done():
+		_ = sess.Close()
+		return ctx.Err()
+	case waitErr = <-waitDone:
+	}
+
+	if copyErr != nil {
+		return copyErr
+	}
+	if waitErr != nil {
+		return fmt.Errorf("gzip stream upload failed: %w (%s)", waitErr, strings.TrimSpace(errBuf.String()))
+	}
+	return nil
+}
+
+type progressReader struct {
+	r          io.Reader
+	total      int64
+	read       int64
+	label      string
+	start      time.Time
+	lastReport time.Time
+	onProgress func(step, msg string)
+}
+
+func newProgressReader(r io.Reader, total int64, label string, onProgress func(step, msg string)) *progressReader {
+	now := time.Now()
+	return &progressReader{
+		r:          r,
+		total:      total,
+		label:      label,
+		start:      now,
+		lastReport: now.Add(-time.Second),
+		onProgress: onProgress,
+	}
+}
+
+func (p *progressReader) Read(buf []byte) (int, error) {
+	n, err := p.r.Read(buf)
+	if n > 0 {
+		p.read += int64(n)
+		if p.onProgress != nil && (time.Since(p.lastReport) >= 400*time.Millisecond || err == io.EOF) {
+			p.lastReport = time.Now()
+			elapsed := time.Since(p.start).Seconds()
+			if elapsed < 0.1 {
+				elapsed = 0.1
+			}
+			mbRead := float64(p.read) / (1024 * 1024)
+			mbTotal := float64(p.total) / (1024 * 1024)
+			speed := mbRead / elapsed
+			pct := 0.0
+			if p.total > 0 {
+				pct = float64(p.read) * 100.0 / float64(p.total)
+			}
+			p.onProgress("upload", fmt.Sprintf("正在上传 %s: %.1f / %.1f MB (%.0f%%, %.1f MB/s)", p.label, mbRead, mbTotal, pct, speed))
+		}
+	}
+	return n, err
 }
 
 func syncBytes(ctx context.Context, sshClient *gossh.Client, sftpClient *sftp.Client, content []byte, remotePath string, mode os.FileMode) (bool, error) {

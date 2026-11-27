@@ -33,6 +33,7 @@ type fakeVPS struct {
 	serviceState string
 	restartCount int
 	unameOutput  string
+	hasFFmpeg    bool
 }
 
 func startFakeVPS(t *testing.T, password string) *fakeVPS {
@@ -151,6 +152,11 @@ func (f *fakeVPS) execCmd(cmd string) (string, int) {
 		return f.unameOutput + "\n", 0
 	case cmd == "command -v systemctl":
 		return "/bin/systemctl\n", 0
+	case cmd == "command -v gzip":
+		return "", 1 // 测试里走并发 SFTP 路径验证，避免在 mock 里实现 stdin 解压
+	case strings.HasPrefix(cmd, "set -e\nTMPD="):
+		f.hasFFmpeg = true
+		return "", 0
 	case strings.HasPrefix(cmd, "mkdir -p "):
 		// 提取路径并创建目录。
 		before, _, _ := strings.Cut(cmd, "&&")
@@ -178,7 +184,10 @@ func (f *fakeVPS) execCmd(cmd string) (string, int) {
 		}
 		return "bad mv", 1
 	case strings.HasSuffix(cmd, " -version"):
-		return "ffmpeg version 7.0-static\n", 0
+		if f.hasFFmpeg {
+			return "ffmpeg version 9.0-static\n", 0
+		}
+		return "not found\n", 127
 	case cmd == "systemctl is-active "+SystemdService:
 		if f.serviceState == "active" {
 			return "active\n", 0
@@ -199,10 +208,9 @@ func TestDeployerIdempotentAndRestartGuard(t *testing.T) {
 	var port int
 	_, _ = fmt.Sscanf(portStr, "%d", &port)
 
-	// 准备本地 stream-agent 与 ffmpeg 测试文件。
+	// 准备本地 stream-agent 测试文件。
 	binDir := t.TempDir()
 	_ = os.WriteFile(filepath.Join(binDir, "stream-agent"), []byte("agent-binary-v1"), 0o755)
-	_ = os.WriteFile(filepath.Join(binDir, "ffmpeg"), []byte("ffmpeg-static-v7"), 0o755)
 
 	// fakeVPS 的 sftp 根目录映射到临时目录，因此在测试中让 sftp 写入与 mapPath 对齐：
 	// 注意 pkg/sftp 在绝对路径时会直接按宿主路径打开，为了隔离测试，我们使用自定义验证：
@@ -256,13 +264,13 @@ func TestDeployerIdempotentAndRestartGuard(t *testing.T) {
 	if missing := bins.CheckReady(); len(missing) != 0 {
 		t.Fatalf("expected binaries ready, missing=%v", missing)
 	}
-	deployer := NewDeployer(pool, NewAgentClient(pool), bins, logger)
+	deployer := NewDeployer(pool, NewAgentClient(pool), bins, "", logger)
 	_, err = deployer.Deploy(context.Background(), node, DeployOptions{})
 	if err == nil || !strings.Contains(err.Error(), "only Linux x86_64") {
 		t.Fatalf("expected amd64 preflight error, got %v", err)
 	}
 
-	// 4. 恢复 Linux x86_64，运行完整 6 步 SFTP 首次部署、二次零断流跳过重启、变更遇活跃直播拦截 409 与强制重启。
+	// 4. 恢复 Linux x86_64，运行完整 6 步首次部署（远端直连下载 ffmpeg + 并发 SFTP 上传 stream-agent）、二次零断流跳过重启、变更遇活跃直播拦截 409 与强制重启。
 	fv.mu.Lock()
 	fv.unameOutput = "Linux x86_64"
 	fv.mu.Unlock()
@@ -277,35 +285,35 @@ func TestDeployerIdempotentAndRestartGuard(t *testing.T) {
 		UnitFile:   filepath.Join(remoteRoot, "systemd", "yt-stream-agent.service"),
 	}
 	deployer.healthChecker = func(_ context.Context, _ store.NodeSecrets) (*protocol.HealthResponse, error) {
-		return &protocol.HealthResponse{Status: "ok", AgentVersion: "test-v1", FFmpegVersion: "ffmpeg version 7.0-static"}, nil
+		return &protocol.HealthResponse{Status: "ok", AgentVersion: "test-v1", FFmpegVersion: "ffmpeg version 9.0-static"}, nil
 	}
 
-	// 4a. 首次部署：应上传两个文件并启动服务。
+	// 4a. 首次部署：应由 VPS 端下载 ffmpeg、上传 stream-agent 并启动服务。
 	res1, err := deployer.Deploy(context.Background(), node, DeployOptions{})
 	if err != nil {
 		t.Fatalf("first deploy failed: %v", err)
 	}
-	if !res1.FFmpegUploaded || !res1.AgentUploaded || !res1.Restarted || res1.SkippedRestart {
+	if !res1.FFmpegDownloaded || !res1.AgentUploaded || !res1.Restarted || res1.SkippedRestart {
 		t.Fatalf("unexpected first deploy result: %+v", res1)
 	}
 
-	// 4b. 无变更二次部署：哈希一致应跳过上传并跳过 restart（零断流）。
+	// 4b. 无变更二次部署：ffmpeg 已有跳过下载、stream-agent 哈希一致跳过上传并跳过 restart（零断流）。
 	res2, err := deployer.Deploy(context.Background(), node, DeployOptions{ActiveTasks: 2})
 	if err != nil {
 		t.Fatalf("second idempotent deploy failed: %v", err)
 	}
-	if res2.FFmpegUploaded || res2.AgentUploaded || res2.Restarted || !res2.SkippedRestart {
-		t.Fatalf("expected skipped upload and skipped restart, got %+v", res2)
+	if res2.FFmpegDownloaded || res2.AgentUploaded || res2.Restarted || !res2.SkippedRestart {
+		t.Fatalf("expected skipped download/upload and skipped restart, got %+v", res2)
 	}
 
-	// 4c. 仅升级 stream-agent 且当前有活跃直播，未传 ForceRestart 应返回 RestartRequiredError（且跳过重传 ffmpeg）。
+	// 4c. 仅升级 stream-agent 且当前有活跃直播，未传 ForceRestart 应返回 RestartRequiredError。
 	_ = os.WriteFile(filepath.Join(binDir, "stream-agent"), []byte("agent-binary-v2-changed"), 0o755)
 	res3, err := deployer.Deploy(context.Background(), node, DeployOptions{ActiveTasks: 1, ForceRestart: false})
 	var rrErr *RestartRequiredError
 	if !errors.As(err, &rrErr) || rrErr.ActiveTasks != 1 {
 		t.Fatalf("expected RestartRequiredError, got err=%v res=%+v", err, res3)
 	}
-	if res3.FFmpegUploaded || !res3.AgentUploaded {
+	if res3.FFmpegDownloaded || !res3.AgentUploaded {
 		t.Fatalf("expected ffmpeg skipped and agent uploaded, got %+v", res3)
 	}
 

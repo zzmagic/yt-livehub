@@ -1,2 +1,2 @@
-# 请将 linux/amd64 静态编译版 ffmpeg 拷贝至此目录，命名为 ffmpeg
-# stream-agent 可通过项目根目录执行 `make build-agent` 自动生成至此目录
+# 运行 `make build-agent` 会将 linux/amd64 版 stream-agent 输出至此目录
+# ffmpeg 在部署时由目标 VPS 直接高速下载最新版

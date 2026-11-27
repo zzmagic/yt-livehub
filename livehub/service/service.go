@@ -40,11 +40,12 @@ type AgentAPI interface {
 	CheckFile(ctx context.Context, node store.NodeSecrets, filePath string) (*protocol.FileCheckResponse, error)
 }
 
-// NodeView 合并持久化节点与内存中的实时资源指标。
+// NodeView 合并持久化节点与内存中的实时资源指标及部署进度。
 type NodeView struct {
 	store.Node
-	ActiveTasks int                   `json:"active_tasks"`
-	Metrics     *protocol.HostMetrics `json:"metrics,omitempty"`
+	ActiveTasks    int                   `json:"active_tasks"`
+	Metrics        *protocol.HostMetrics `json:"metrics,omitempty"`
+	DeployProgress string                `json:"deploy_progress,omitempty"`
 }
 
 // TaskLiveMetrics 仅保存在内存中的高频实时推流指标（不每 5 秒写 SQLite）。
@@ -100,12 +101,13 @@ type Service struct {
 	pollInterval time.Duration
 	logger       *slog.Logger
 
-	memMu        sync.RWMutex
-	nodeMetrics  map[string]protocol.HostMetrics
-	nodeActive   map[string]int
-	nodeFailures map[string]int
-	taskLive     map[string]TaskLiveMetrics
-	deploying    map[string]bool
+	memMu          sync.RWMutex
+	nodeMetrics    map[string]protocol.HostMetrics
+	nodeActive     map[string]int
+	nodeFailures   map[string]int
+	taskLive       map[string]TaskLiveMetrics
+	deploying      map[string]bool
+	deployProgress map[string]string
 }
 
 // New 创建核心业务服务实例。
@@ -132,11 +134,19 @@ func New(
 		binaries:     binaries,
 		pollInterval: pollInterval,
 		logger:       logger,
-		nodeMetrics:  make(map[string]protocol.HostMetrics),
-		nodeActive:   make(map[string]int),
-		nodeFailures: make(map[string]int),
-		taskLive:     make(map[string]TaskLiveMetrics),
-		deploying:    make(map[string]bool),
+		nodeMetrics:    make(map[string]protocol.HostMetrics),
+		nodeActive:     make(map[string]int),
+		nodeFailures:   make(map[string]int),
+		taskLive:       make(map[string]TaskLiveMetrics),
+		deploying:      make(map[string]bool),
+		deployProgress: make(map[string]string),
+	}
+}
+
+// RecoverStuckDeploys 在控制端启动时恢复上次异常中断卡在 deploying 的节点状态。
+func (s *Service) RecoverStuckDeploys(ctx context.Context) {
+	if n, err := s.store.ResetStuckDeployingNodes(ctx); err == nil && n > 0 {
+		s.logger.Warn("reset stuck deploying nodes from previous run", "count", n)
 	}
 }
 
@@ -197,8 +207,9 @@ func (s *Service) ListNodes(ctx context.Context) ([]NodeView, error) {
 	views := make([]NodeView, 0, len(nodes))
 	for _, n := range nodes {
 		v := NodeView{
-			Node:        n,
-			ActiveTasks: s.nodeActive[n.ID],
+			Node:           n,
+			ActiveTasks:    s.nodeActive[n.ID],
+			DeployProgress: s.deployProgress[n.ID],
 		}
 		if m, ok := s.nodeMetrics[n.ID]; ok {
 			mc := m
@@ -217,7 +228,11 @@ func (s *Service) GetNode(ctx context.Context, id string) (NodeView, error) {
 	}
 	s.memMu.RLock()
 	defer s.memMu.RUnlock()
-	v := NodeView{Node: n, ActiveTasks: s.nodeActive[n.ID]}
+	v := NodeView{
+		Node:           n,
+		ActiveTasks:    s.nodeActive[n.ID],
+		DeployProgress: s.deployProgress[n.ID],
+	}
 	if m, ok := s.nodeMetrics[n.ID]; ok {
 		mc := m
 		v.Metrics = &mc
@@ -311,12 +326,14 @@ func (s *Service) DeployNode(ctx context.Context, id string, forceRestart bool) 
 		return nil, &ConflictError{Message: "该节点正在部署中，请稍候", Code: "DEPLOY_IN_PROGRESS"}
 	}
 	s.deploying[id] = true
+	s.deployProgress[id] = "准备开始部署..."
 	activeTasks := s.nodeActive[id]
 	s.memMu.Unlock()
 
 	defer func() {
 		s.memMu.Lock()
 		delete(s.deploying, id)
+		delete(s.deployProgress, id)
 		s.memMu.Unlock()
 	}()
 
@@ -338,6 +355,11 @@ func (s *Service) DeployNode(ctx context.Context, id string, forceRestart bool) 
 	res, deployErr := s.deployer.Deploy(ctx, node, hubssh.DeployOptions{
 		ForceRestart: forceRestart,
 		ActiveTasks:  activeTasks,
+		OnStep: func(step, msg string) {
+			s.memMu.Lock()
+			s.deployProgress[id] = fmt.Sprintf("[%s] %s", step, msg)
+			s.memMu.Unlock()
+		},
 	})
 
 	if deployErr != nil {

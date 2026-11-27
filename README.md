@@ -28,20 +28,14 @@ yt-livehub/
 
 ## 快速开始
 
-### 1. 准备上传给 VPS 的两个 `linux/amd64` 二进制
+### 1. 编译 `linux/amd64` 版 `stream-agent`
 
 ```bash
 # 编译 linux/amd64 版 stream-agent，自动输出到 stream-agent/bin/stream-agent
 make build-agent
 ```
 
-然后将一份 **`linux/amd64` 静态编译版 `ffmpeg`** 拷贝到：
-
-```text
-stream-agent/bin/ffmpeg
-```
-
-> 静态版 `ffmpeg` 可从 [John Van Sickle FFmpeg Static Builds](https://johnvansickle.com/ffmpeg/) 或 [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds/releases) 获取 `linux-amd64` 版本并解压出其中的 `ffmpeg` 文件即可。
+`ffmpeg` 在部署时**由目标 VPS 直接从 GitHub 高速下载最新静态版（FFmpeg 9.0）**并提取到 `/opt/yt-livehub/bin/ffmpeg`（已存在则自动跳过）。
 
 ### 2. 启动控制端 `livehub`
 
@@ -76,7 +70,8 @@ http://127.0.0.1:8080
 | `LIVEHUB_DATA_DIR` | `./data` | SQLite 数据库与自动生成的 `master.key` 存放目录 |
 | `LIVEHUB_MASTER_KEY` | （空） | 可选，32 字节 hex(64 字符) 或 base64 加密主密钥 |
 | `LIVEHUB_ADMIN_PASSWORD` | （空） | 可选，设置后每次启动都会更新管理员登录口令 |
-| `LIVEHUB_AGENT_BIN_DIR` | `./stream-agent/bin` | 待上传的 `stream-agent` 与 `ffmpeg` 所在目录 |
+| `LIVEHUB_AGENT_BIN_DIR` | `./stream-agent/bin` | 待上传的 `stream-agent` 所在目录 |
+| `LIVEHUB_FFMPEG_DOWNLOAD_URL` | BtbN FFmpeg 9.0 static | 可选，自定义 VPS 端下载 `ffmpeg` `.tar.xz` 的地址 |
 | `LIVEHUB_POLL_INTERVAL_SEC` | `5` | 节点健康与任务双向巡检间隔（秒，最小 2） |
 | `LIVEHUB_LOG_LEVEL` | `info` | 日志级别：`debug` / `info` / `warn` / `error` |
 

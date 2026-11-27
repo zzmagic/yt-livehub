@@ -81,8 +81,9 @@ func main() {
 	defer sshPool.Close()
 
 	agentClient := hubssh.NewAgentClient(sshPool)
-	deployer := hubssh.NewDeployer(sshPool, agentClient, binaries, logger)
+	deployer := hubssh.NewDeployer(sshPool, agentClient, binaries, cfg.FFmpegDownloadURL, logger)
 	svc := service.New(st, sshPool, agentClient, deployer, binaries, cfg.PollInterval, logger)
+	svc.RecoverStuckDeploys(ctx)
 
 	// 启动后台 5 秒双向状态巡检器。
 	go svc.StartPoller(ctx)

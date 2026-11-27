@@ -149,7 +149,7 @@
     const banner = $('missing-bin-banner');
     if (ov.missing_binaries && ov.missing_binaries.length > 0) {
       banner.classList.remove('hidden');
-      banner.innerHTML = `<strong>待上传二进制未就绪：</strong>缺少 ${ov.missing_binaries.map(esc).join('、')}。请运行 <code>make build-agent</code> 并将 linux/amd64 静态 <code>ffmpeg</code> 拷贝到 <code>${esc(ov.agent_bin_dir)}</code> 后再部署 VPS。`;
+      banner.innerHTML = `<strong>待上传二进制未就绪：</strong>缺少 ${ov.missing_binaries.map(esc).join('、')}。请运行 <code>make build-agent</code> 生成 <code>stream-agent</code> 后再部署 VPS（ffmpeg 默认由 VPS 端自动高速下载最新版）。`;
     } else {
       banner.classList.add('hidden');
     }
@@ -167,9 +167,11 @@
         ? `内存 ${m.mem_used_mb}/${m.mem_total_mb}MB (${m.mem_percent}%) · CPU ${m.cpu_percent}% · 任务 ${n.active_tasks}`
         : `活跃任务 ${n.active_tasks}`;
       const tags = (n.tags || []).map((t) => `<span class="chip">${esc(t)}</span>`).join(' ');
-      const deployInfo = n.last_deploy_error
-        ? `<span class="text-red truncate" style="display:inline-block" title="${esc(n.last_deploy_error)}">${esc(n.last_deploy_error)}</span>`
-        : (n.last_deploy_at ? fmtTime(n.last_deploy_at) : '-');
+      const deployInfo = n.deploy_progress
+        ? `<span class="mono" style="color:#7dd3fc">${esc(n.deploy_progress)}</span>`
+        : (n.last_deploy_error
+          ? `<span class="text-red truncate" style="display:inline-block" title="${esc(n.last_deploy_error)}">${esc(n.last_deploy_error)}</span>`
+          : (n.last_deploy_at ? fmtTime(n.last_deploy_at) : '-'));
       return `
         <tr>
           <td>
@@ -342,7 +344,10 @@
     },
 
     async deployNode(id, forceRestart = false) {
-      toast(forceRestart ? '正在强制重启并部署 stream-agent...' : '正在 SSH 自动部署 stream-agent...');
+      toast(forceRestart ? '正在强制重启并部署 stream-agent...' : '正在 SSH 自动部署（实时进度见节点行）...');
+      // 部署期间开启 1 秒高频刷新，实时展示 VPS 下载与上传进度。
+      const fastPoll = setInterval(refreshAll, 1000);
+      refreshAll();
       try {
         const res = await api(`/api/v1/nodes/${id}/deploy`, {
           method: 'POST',
@@ -357,6 +362,7 @@
         if (e.status === 409 && e.code === 'RESTART_REQUIRED') {
           const active = e.details?.active_tasks || 1;
           if (confirm(`该节点当前有 ${active} 路直播正在推流。继续重启 stream-agent 将导致短暂断流，确认强制重启部署吗？`)) {
+            clearInterval(fastPoll);
             return app.deployNode(id, true);
           }
           return;
@@ -368,6 +374,8 @@
           openModal('detail-modal');
         }
         refreshAll();
+      } finally {
+        clearInterval(fastPoll);
       }
     },
 
