@@ -3,479 +3,724 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>yt-livehub · YouTube 多节点推流管理</title>
+  <title>yt-livehub · 多节点直播推流工作台</title>
   <link rel="stylesheet" href="/style.css">
 </head>
-<body>
-  <!-- 登录页 -->
-  <div id="login-view" class="login-backdrop hidden">
-    <div class="login-card">
-      <div class="brand-row">
-        <span class="brand-dot"></span>
-        <h1>yt-livehub</h1>
+<body class="min-h-screen bg-[#fafafa] text-[#171717] antialiased selection:bg-neutral-900 selection:text-white">
+
+  <!-- 登录视图 -->
+  <div id="login-view" class="bg-vercel-grid fixed inset-0 z-40 flex items-center justify-center p-6 hidden">
+    <div class="w-full max-w-[400px] rounded-2xl border border-neutral-200/90 bg-white p-8 shadow-[0_12px_40px_-12px_rgba(0,0,0,0.08)]">
+      <div class="mb-6 flex items-center gap-3">
+        <div class="flex h-9 w-9 items-center justify-center rounded-lg bg-neutral-900 text-white">
+          <svg class="h-4 w-4" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M12 3L22 20H2L12 3z"/>
+          </svg>
+        </div>
+        <div>
+          <h1 class="text-lg font-semibold tracking-tight text-neutral-900">yt-livehub</h1>
+          <p class="text-xs text-neutral-500">YouTube 多节点推流控制工作台</p>
+        </div>
       </div>
-      <p class="muted">多 VPS 节点 YouTube RTMP 推流控制面板（1C1G 零转码优化）</p>
-      <form id="login-form">
-        <label class="field">
-          <span>管理员口令</span>
-          <input id="login-password" type="password" placeholder="请输入启动终端显示的口令或 LIVEHUB_ADMIN_PASSWORD" required autocomplete="current-password">
+
+      <form id="login-form" class="space-y-4">
+        <label class="block space-y-1.5">
+          <span class="block text-xs font-medium text-neutral-700">管理员口令</span>
+          <input id="login-password" type="password" class="geist-input py-2.5" placeholder="输入终端首次生成的口令或环境变量口令" required autocomplete="current-password">
         </label>
-        <div id="login-error" class="alert alert-error hidden"></div>
-        <button type="submit" class="btn btn-primary btn-block">登录控制台</button>
+        <div id="login-error" class="hidden rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700"></div>
+        <button type="submit" class="inline-flex w-full items-center justify-center rounded-lg bg-neutral-900 px-4 py-2.5 text-sm font-medium text-white shadow-xs transition hover:bg-neutral-800 active:scale-[0.99]">
+          进入工作台
+        </button>
       </form>
+      <p class="mt-5 text-center text-[11px] text-neutral-400">
+        默认仅本机监听 · 全链路 SSH 隧道加密控制
+      </p>
     </div>
   </div>
 
-  <!-- 主应用 -->
-  <div id="app-view" class="app-shell hidden">
-    <header class="topbar">
-      <div class="topbar-left">
-        <span class="brand-dot"></span>
-        <span class="brand-title">yt-livehub</span>
-        <span id="app-version" class="chip">dev</span>
+  <!-- 工作台主界面 -->
+  <div id="app-view" class="hidden min-h-screen flex-col">
+    <!-- 顶部主栏（Vercel 极简双层感） -->
+    <header class="sticky top-0 z-20 border-b border-neutral-200/90 bg-white/90 backdrop-blur-md">
+      <div class="mx-auto flex max-w-[1280px] items-center justify-between gap-4 px-6 py-3.5 sm:px-8">
+        <div class="flex items-center gap-3">
+          <div class="flex h-7 w-7 items-center justify-center rounded-md bg-neutral-900 text-white">
+            <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path d="M12 3L22 20H2L12 3z"/>
+            </svg>
+          </div>
+          <span class="text-sm font-semibold tracking-tight text-neutral-900">yt-livehub</span>
+          <span class="text-neutral-300">/</span>
+          <span class="text-sm text-neutral-500">工作台</span>
+          <span id="app-version" class="hidden rounded-full border border-neutral-200 bg-neutral-50 px-2 py-0.5 font-mono text-[11px] text-neutral-500 sm:inline-block">dev</span>
+        </div>
+
+        <div class="flex items-center gap-2 sm:gap-2.5">
+          <button id="btn-douyin-settings" type="button" class="inline-flex items-center gap-1.5 rounded-lg border border-neutral-200 bg-white px-3 py-1.5 text-xs font-medium text-neutral-700 transition hover:border-neutral-300 hover:bg-neutral-50">
+            <svg class="h-3.5 w-3.5 text-neutral-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+              <circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+            </svg>
+            <span>抖音设置</span>
+          </button>
+
+          <label class="hidden items-center gap-1.5 rounded-lg border border-neutral-200 bg-neutral-50/70 px-2.5 py-1.5 text-xs text-neutral-600 md:inline-flex">
+            <input id="auto-refresh-toggle" type="checkbox" checked class="h-3.5 w-3.5 rounded border-neutral-300 accent-neutral-900">
+            <span>5s 同步</span>
+          </label>
+
+          <button id="refresh-btn" type="button" class="inline-flex items-center gap-1 rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-xs font-medium text-neutral-700 transition hover:border-neutral-300 hover:bg-neutral-50" title="立即刷新">
+            <svg class="h-3.5 w-3.5 text-neutral-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+              <path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><path d="M21 3v5h-5"/>
+            </svg>
+            <span class="hidden sm:inline">刷新</span>
+          </button>
+
+          <button id="logout-btn" type="button" class="rounded-lg px-2.5 py-1.5 text-xs font-medium text-neutral-500 transition hover:bg-neutral-100 hover:text-neutral-900">
+            退出
+          </button>
+        </div>
       </div>
-      <nav class="tabs" role="tablist">
-        <button class="tab active" data-tab="tasks">推流任务</button>
-        <button class="tab" data-tab="videos">视频素材</button>
-        <button class="tab" data-tab="nodes">VPS 节点</button>
-        <button class="tab" data-tab="events">事件日志</button>
-      </nav>
-      <div class="topbar-right">
-        <button id="btn-douyin-settings" class="btn btn-ghost btn-sm">抖音设置</button>
-        <label class="auto-refresh">
-          <input id="auto-refresh-toggle" type="checkbox" checked>
-          <span>5s 自动刷新</span>
-        </label>
-        <button id="refresh-btn" class="btn btn-ghost btn-sm">刷新</button>
-        <button id="logout-btn" class="btn btn-ghost btn-sm">退出</button>
+
+      <!-- 二级导航 Tab（Vercel 底部细线指示器） -->
+      <div class="mx-auto max-w-[1280px] px-6 sm:px-8">
+        <nav class="-mb-px flex items-center gap-6 overflow-x-auto" role="tablist" aria-label="工作台导航">
+          <button class="nav-tab border-b-2 border-neutral-900 pb-2.5 pt-1 text-sm font-medium text-neutral-900 transition whitespace-nowrap" data-tab="tasks" role="tab" aria-selected="true">
+            推流任务
+          </button>
+          <button class="nav-tab border-b-2 border-transparent pb-2.5 pt-1 text-sm font-medium text-neutral-500 transition hover:text-neutral-900 whitespace-nowrap" data-tab="videos" role="tab" aria-selected="false">
+            视频素材
+          </button>
+          <button class="nav-tab border-b-2 border-transparent pb-2.5 pt-1 text-sm font-medium text-neutral-500 transition hover:text-neutral-900 whitespace-nowrap" data-tab="nodes" role="tab" aria-selected="false">
+            VPS 节点
+          </button>
+          <button class="nav-tab border-b-2 border-transparent pb-2.5 pt-1 text-sm font-medium text-neutral-500 transition hover:text-neutral-900 whitespace-nowrap" data-tab="events" role="tab" aria-selected="false">
+            事件日志
+          </button>
+        </nav>
       </div>
     </header>
 
-    <main class="container">
-      <!-- 缺失二进制告警条 -->
-      <div id="missing-bin-banner" class="alert alert-warn hidden"></div>
+    <!-- 主内容区 -->
+    <main class="mx-auto w-full max-w-[1280px] flex-1 px-6 py-8 sm:px-8 space-y-8">
+      <!-- 缺失二进制告警 -->
+      <div id="missing-bin-banner" class="hidden rounded-xl border border-amber-200 bg-amber-50/80 px-4 py-3 text-sm text-amber-900"></div>
 
-      <!-- 总览指标 -->
-      <section class="stats-grid">
-        <div class="stat-card">
-          <div class="stat-label">VPS 节点（在线 / 总数）</div>
-          <div id="stat-nodes" class="stat-value">0 / 0</div>
-        </div>
-        <div class="stat-card">
-          <div class="stat-label">推流中通道</div>
-          <div id="stat-streaming" class="stat-value text-green">0</div>
-        </div>
-        <div class="stat-card">
-          <div class="stat-label">断线重连中</div>
-          <div id="stat-reconnecting" class="stat-value text-amber">0</div>
-        </div>
-        <div class="stat-card">
-          <div class="stat-label">异常任务</div>
-          <div id="stat-error" class="stat-value text-red">0</div>
+      <!-- 一体化总览指标条（Vercel 轻盈分割风格） -->
+      <section aria-label="全局运行概览" class="overflow-hidden rounded-xl border border-neutral-200/90 bg-white shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+        <div class="grid grid-cols-2 divide-x divide-y divide-neutral-200/80 lg:grid-cols-4 lg:divide-y-0">
+          <div class="px-5 py-4 sm:px-6">
+            <div class="flex items-center justify-between">
+              <span class="text-xs font-medium text-neutral-500">VPS 节点（在线 / 总数）</span>
+              <span class="h-2 w-2 rounded-full bg-neutral-300" id="dot-nodes"></span>
+            </div>
+            <div id="stat-nodes" class="mt-2 font-mono text-2xl font-semibold tracking-tight text-neutral-900 tabular-nums">0 / 0</div>
+          </div>
+
+          <div class="px-5 py-4 sm:px-6">
+            <div class="flex items-center justify-between">
+              <span class="text-xs font-medium text-neutral-500">推流 / 垫播通道</span>
+              <span class="h-2 w-2 rounded-full bg-emerald-500"></span>
+            </div>
+            <div id="stat-streaming" class="mt-2 font-mono text-2xl font-semibold tracking-tight text-neutral-900 tabular-nums">0</div>
+          </div>
+
+          <div class="px-5 py-4 sm:px-6">
+            <div class="flex items-center justify-between">
+              <span class="text-xs font-medium text-neutral-500">重连 / 守候中</span>
+              <span class="h-2 w-2 rounded-full bg-amber-500"></span>
+            </div>
+            <div id="stat-reconnecting" class="mt-2 font-mono text-2xl font-semibold tracking-tight text-neutral-900 tabular-nums">0</div>
+          </div>
+
+          <div class="px-5 py-4 sm:px-6">
+            <div class="flex items-center justify-between">
+              <span class="text-xs font-medium text-neutral-500">异常任务</span>
+              <span class="h-2 w-2 rounded-full bg-red-500"></span>
+            </div>
+            <div id="stat-error" class="mt-2 font-mono text-2xl font-semibold tracking-tight text-neutral-900 tabular-nums">0</div>
+          </div>
         </div>
       </section>
 
-      <!-- Tab: 推流任务 -->
-      <section id="tab-tasks" class="panel">
-        <div class="panel-header">
+      <!-- Tab 1: 推流任务 -->
+      <section id="tab-tasks" class="space-y-4">
+        <div class="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
           <div>
-            <h2>推流任务</h2>
-            <p class="muted">推流码（Stream Key）加密保存在控制端，仅在点击“启动”时通过 SSH 隧道下发至目标 VPS 内存运行。</p>
+            <h2 class="text-xl font-semibold tracking-tight text-neutral-900">推流任务</h2>
+            <p class="mt-1 text-sm text-neutral-500">支持 VPS 本地循环、抖音实时转播（含 1 小时滚动录播与下播自动垫播）及远程拉流。</p>
           </div>
-          <button id="btn-new-task" class="btn btn-primary">+ 新建推流任务</button>
+          <div class="flex flex-wrap items-center gap-2.5">
+            <button id="btn-new-douyin-task" type="button" class="inline-flex items-center gap-1.5 rounded-lg border border-neutral-200 bg-white px-3.5 py-2 text-sm font-medium text-neutral-800 shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition hover:border-neutral-300 hover:bg-neutral-50">
+              <span>+ 抖音转播</span>
+            </button>
+            <button id="btn-new-task" type="button" class="inline-flex items-center gap-1.5 rounded-lg bg-neutral-900 px-4 py-2 text-sm font-medium text-white shadow-xs transition hover:bg-neutral-800">
+              <span>+ 新建任务</span>
+            </button>
+          </div>
         </div>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>任务名</th>
-                <th>目标 VPS</th>
-                <th>片源</th>
-                <th>推流码</th>
-                <th>实时状态</th>
-                <th>实时速率 / 时长</th>
-                <th>重连</th>
-                <th>最近错误</th>
-                <th>操作</th>
-              </tr>
-            </thead>
-            <tbody id="tasks-tbody"></tbody>
-          </table>
+
+        <!-- 筛选与搜索条 -->
+        <div class="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+          <div id="task-filter-group" class="inline-flex rounded-lg border border-neutral-200 bg-white p-0.5 shadow-[0_1px_2px_rgba(0,0,0,0.02)]">
+            <button type="button" data-filter="all" class="task-filter-btn rounded-md bg-neutral-900 px-3 py-1 text-xs font-medium text-white transition">全部</button>
+            <button type="button" data-filter="active" class="task-filter-btn rounded-md px-3 py-1 text-xs font-medium text-neutral-600 transition hover:text-neutral-900">运行中</button>
+            <button type="button" data-filter="error" class="task-filter-btn rounded-md px-3 py-1 text-xs font-medium text-neutral-600 transition hover:text-neutral-900">异常</button>
+            <button type="button" data-filter="idle" class="task-filter-btn rounded-md px-3 py-1 text-xs font-medium text-neutral-600 transition hover:text-neutral-900">待机</button>
+          </div>
+          <div class="relative w-full sm:w-64">
+            <input id="task-search" type="search" class="geist-input py-1.5 pl-8 text-xs" placeholder="搜索任务名、主播、节点...">
+            <svg class="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-neutral-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>
+            </svg>
+          </div>
+        </div>
+
+        <div class="overflow-hidden rounded-xl border border-neutral-200/90 bg-white shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+          <div class="geist-table-wrap" tabindex="0" role="region" aria-label="推流任务列表">
+            <table>
+              <thead class="bg-neutral-50/90 text-left text-xs font-medium text-neutral-500">
+                <tr>
+                  <th class="border-b border-neutral-200/80 px-5 py-3">任务 / 策略</th>
+                  <th class="border-b border-neutral-200/80 px-4 py-3">目标 VPS</th>
+                  <th class="border-b border-neutral-200/80 px-4 py-3">片源</th>
+                  <th class="border-b border-neutral-200/80 px-4 py-3">推流码</th>
+                  <th class="border-b border-neutral-200/80 px-4 py-3">状态</th>
+                  <th class="border-b border-neutral-200/80 px-4 py-3">速率 / 时长</th>
+                  <th class="border-b border-neutral-200/80 px-4 py-3">重连</th>
+                  <th class="border-b border-neutral-200/80 px-5 py-3 text-right">操作</th>
+                </tr>
+              </thead>
+              <tbody id="tasks-tbody" class="divide-y divide-neutral-100 text-sm"></tbody>
+            </table>
+          </div>
         </div>
       </section>
 
-      <!-- Tab: 视频素材 -->
-      <section id="tab-videos" class="panel hidden">
-        <div class="panel-header">
+      <!-- Tab 2: 视频素材 -->
+      <section id="tab-videos" class="hidden space-y-6">
+        <div class="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
           <div>
-            <h2>VPS 视频素材库</h2>
-            <p class="muted">统一存放在目标 VPS 的 <code class="mono">/opt/yt-livehub/videos/</code> 目录；本地上传走 SSH 零落盘直传，大视频推荐使用右侧“VPS 直下”。</p>
+            <h2 class="text-xl font-semibold tracking-tight text-neutral-900">VPS 视频素材库</h2>
+            <p class="mt-1 text-sm text-neutral-500">按 VPS 节点独立存储于 <code class="rounded bg-neutral-100 px-1.5 py-0.5 font-mono text-xs text-neutral-700">/opt/yt-livehub/videos/</code>，本地上传零落盘直传。</p>
           </div>
-          <div class="inline-actions">
-            <select id="video-node-select" class="select-sm"></select>
-            <button id="btn-refresh-videos" class="btn btn-ghost btn-sm">刷新目录</button>
+          <div class="flex items-center gap-2.5">
+            <select id="video-node-select" class="geist-input w-auto min-w-[220px] py-2 text-xs font-medium"></select>
+            <button id="btn-refresh-videos" type="button" class="rounded-lg border border-neutral-200 bg-white px-3.5 py-2 text-xs font-medium text-neutral-700 transition hover:bg-neutral-50">
+              刷新目录
+            </button>
           </div>
         </div>
 
-        <div class="upload-grid">
-          <!-- 本地文件直传 -->
-          <div class="sub-card">
-            <h3>本地文件上传到 VPS</h3>
-            <p class="muted">浏览器流式直传至目标 VPS（不在控制端落盘），实时展示远端写入进度。</p>
-            <div id="video-dropzone" class="dropzone">
-              <input id="video-file-input" type="file" accept="video/*,.mp4,.flv,.mkv,.ts,.mov,.txt">
-              <div id="video-dropzone-text">点击选择或拖拽视频文件到此处</div>
+        <div class="grid grid-cols-1 gap-5 lg:grid-cols-2">
+          <!-- 本地文件上传卡片 -->
+          <div class="rounded-xl border border-neutral-200/90 bg-white p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+            <div class="mb-4">
+              <h3 class="text-sm font-semibold text-neutral-900">本地文件直传到 VPS</h3>
+              <p class="mt-1 text-xs text-neutral-500">浏览器流式转发至目标 VPS，不占用控制端磁盘，实时展示远端写入速率。</p>
             </div>
-            <div class="input-with-btn" style="margin-top:10px">
-              <input id="video-upload-name" type="text" placeholder="保存到 VPS 的文件名，如 loop.mp4">
-              <button id="btn-start-upload" type="button" class="btn btn-primary btn-sm">开始上传</button>
+            <div id="video-dropzone" class="relative flex min-h-[104px] cursor-pointer flex-col items-center justify-center rounded-xl border border-dashed border-neutral-300 bg-neutral-50/60 px-4 py-5 text-center transition hover:border-neutral-400 hover:bg-neutral-50">
+              <input id="video-file-input" type="file" accept="video/*,.mp4,.flv,.mkv,.ts,.mov,.txt" class="absolute inset-0 h-full w-full cursor-pointer opacity-0">
+              <svg class="mb-2 h-5 w-5 text-neutral-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>
+              </svg>
+              <div id="video-dropzone-text" class="text-xs font-medium text-neutral-600">点击选择或拖拽视频文件到此处</div>
+              <div class="mt-0.5 text-[11px] text-neutral-400">推荐 H.264 + AAC 封装的 MP4 / FLV</div>
+            </div>
+            <div class="mt-4 flex gap-2.5">
+              <input id="video-upload-name" type="text" class="geist-input flex-1 text-xs" placeholder="保存到 VPS 的文件名，如 loop.mp4">
+              <button id="btn-start-upload" type="button" class="shrink-0 rounded-lg bg-neutral-900 px-4 py-2 text-xs font-medium text-white transition hover:bg-neutral-800">
+                开始上传
+              </button>
             </div>
           </div>
 
-          <!-- VPS 端 URL 直下 -->
-          <div class="sub-card">
-            <h3>VPS 端高速直下（URL）</h3>
-            <p class="muted">适合几百 MB ~ 数 GB 大视频：由海外千兆 VPS 直接拉取，不占本机上传宽带。</p>
-            <label class="field" style="margin-top:10px">
-              <span>视频直链 URL (http / https)</span>
-              <input id="video-dl-url" type="text" placeholder="https://example.com/videos/loop.mp4">
-            </label>
-            <div class="input-with-btn">
-              <input id="video-dl-name" type="text" placeholder="保存文件名（可留空自动识别）">
-              <button id="btn-start-download" type="button" class="btn btn-primary btn-sm">VPS 下载</button>
+          <!-- VPS URL 直下卡片 -->
+          <div class="flex flex-col justify-between rounded-xl border border-neutral-200/90 bg-white p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+            <div>
+              <h3 class="text-sm font-semibold text-neutral-900">VPS 端高速直下（URL）</h3>
+              <p class="mt-1 text-xs text-neutral-500">适合几百 MB ~ 数 GB 大文件：由海外千兆 VPS 直接拉取，不占本机上行宽带。</p>
+              <div class="mt-4 space-y-3">
+                <label class="block space-y-1.5">
+                  <span class="block text-xs font-medium text-neutral-700">视频直链 URL (http / https)</span>
+                  <input id="video-dl-url" type="text" class="geist-input text-xs" placeholder="https://example.com/videos/loop.mp4">
+                </label>
+                <div class="flex gap-2.5">
+                  <input id="video-dl-name" type="text" class="geist-input flex-1 text-xs" placeholder="保存文件名（留空则自动识别）">
+                  <button id="btn-start-download" type="button" class="shrink-0 rounded-lg border border-neutral-900 bg-neutral-900 px-4 py-2 text-xs font-medium text-white transition hover:bg-neutral-800">
+                    VPS 下载
+                  </button>
+                </div>
+              </div>
             </div>
+            <p class="mt-4 text-[11px] text-neutral-400">提示：传输过程中随时可取消，VPS 会自动清理未完成的临时文件。</p>
           </div>
         </div>
 
         <!-- 实时传输进度区 -->
-        <div id="video-transfers-wrap" class="transfers-wrap hidden">
-          <div class="transfers-title">传输进度</div>
-          <div id="video-transfers-list"></div>
+        <div id="video-transfers-wrap" class="hidden rounded-xl border border-neutral-200/90 bg-white p-5 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+          <div class="mb-3 flex items-center justify-between">
+            <span class="text-xs font-semibold uppercase tracking-wider text-neutral-500">传输进度</span>
+          </div>
+          <div id="video-transfers-list" class="divide-y divide-neutral-100"></div>
         </div>
 
-        <div class="table-wrap" style="margin-top:14px">
-          <table>
-            <thead>
-              <tr>
-                <th>文件名</th>
-                <th>完整路径</th>
-                <th>大小</th>
-                <th>更新时间</th>
-                <th>操作</th>
-              </tr>
-            </thead>
-            <tbody id="videos-tbody"></tbody>
-          </table>
+        <!-- 素材文件表格 -->
+        <div class="overflow-hidden rounded-xl border border-neutral-200/90 bg-white shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+          <div class="geist-table-wrap" tabindex="0" role="region" aria-label="VPS 视频文件列表">
+            <table>
+              <thead class="bg-neutral-50/90 text-left text-xs font-medium text-neutral-500">
+                <tr>
+                  <th class="border-b border-neutral-200/80 px-5 py-3">文件名</th>
+                  <th class="border-b border-neutral-200/80 px-4 py-3">VPS 路径</th>
+                  <th class="border-b border-neutral-200/80 px-4 py-3">大小</th>
+                  <th class="border-b border-neutral-200/80 px-4 py-3">更新时间</th>
+                  <th class="border-b border-neutral-200/80 px-5 py-3 text-right">操作</th>
+                </tr>
+              </thead>
+              <tbody id="videos-tbody" class="divide-y divide-neutral-100 text-sm"></tbody>
+            </table>
+          </div>
         </div>
       </section>
 
-      <!-- Tab: VPS 节点 -->
-      <section id="tab-nodes" class="panel hidden">
-        <div class="panel-header">
+      <!-- Tab 3: VPS 节点 -->
+      <section id="tab-nodes" class="hidden space-y-4">
+        <div class="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
           <div>
-            <h2>VPS 节点（linux/amd64）</h2>
-            <p class="muted">通过 SSH 自动上传 stream-agent 与静态 ffmpeg，采用 SSH 隧道通信，无需在 VPS 开放额外端口。</p>
+            <h2 class="text-xl font-semibold tracking-tight text-neutral-900">VPS 节点</h2>
+            <p class="mt-1 text-sm text-neutral-500">面向 linux/amd64 低配节点；一键 SSH 自动部署与升级，全程走 SSH 隧道免开防火墙端口。</p>
           </div>
-          <button id="btn-new-node" class="btn btn-primary">+ 添加 VPS 节点</button>
+          <button id="btn-new-node" type="button" class="inline-flex items-center gap-1.5 rounded-lg bg-neutral-900 px-4 py-2 text-sm font-medium text-white shadow-xs transition hover:bg-neutral-800">
+            <span>+ 添加 VPS 节点</span>
+          </button>
         </div>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>节点名称</th>
-                <th>SSH 地址</th>
-                <th>状态</th>
-                <th>资源监控 (内存/CPU)</th>
-                <th>Agent / FFmpeg</th>
-                <th>最近部署</th>
-                <th>操作</th>
-              </tr>
-            </thead>
-            <tbody id="nodes-tbody"></tbody>
-          </table>
+
+        <div class="overflow-hidden rounded-xl border border-neutral-200/90 bg-white shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+          <div class="geist-table-wrap" tabindex="0" role="region" aria-label="VPS 节点列表">
+            <table>
+              <thead class="bg-neutral-50/90 text-left text-xs font-medium text-neutral-500">
+                <tr>
+                  <th class="border-b border-neutral-200/80 px-5 py-3">节点名称</th>
+                  <th class="border-b border-neutral-200/80 px-4 py-3">SSH 连接</th>
+                  <th class="border-b border-neutral-200/80 px-4 py-3">状态</th>
+                  <th class="border-b border-neutral-200/80 px-4 py-3">资源监控</th>
+                  <th class="border-b border-neutral-200/80 px-4 py-3">Agent / FFmpeg</th>
+                  <th class="border-b border-neutral-200/80 px-4 py-3">部署进度 / 状态</th>
+                  <th class="border-b border-neutral-200/80 px-5 py-3 text-right">操作</th>
+                </tr>
+              </thead>
+              <tbody id="nodes-tbody" class="divide-y divide-neutral-100 text-sm"></tbody>
+            </table>
+          </div>
         </div>
       </section>
 
-      <!-- Tab: 事件日志 -->
-      <section id="tab-events" class="panel hidden">
-        <div class="panel-header">
+      <!-- Tab 4: 事件日志 -->
+      <section id="tab-events" class="hidden space-y-4">
+        <div class="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
           <div>
-            <h2>运维事件日志</h2>
-            <p class="muted">记录 SSH 部署过程、任务启停、断流重连与双向对账事件（自动保留最近 5000 条）。</p>
+            <h2 class="text-xl font-semibold tracking-tight text-neutral-900">运维事件日志</h2>
+            <p class="mt-1 text-sm text-neutral-500">追踪 SSH 部署、任务启停、断流重连、抖音下播垫播与双向对账事件（保留最近 5000 条）。</p>
           </div>
-          <div class="inline-actions">
-            <select id="event-filter" class="select-sm">
+          <div class="flex items-center gap-2">
+            <select id="event-filter" class="geist-input w-auto py-1.5 text-xs font-medium">
               <option value="">全部事件</option>
               <option value="node">仅节点事件</option>
               <option value="task">仅任务事件</option>
             </select>
           </div>
         </div>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>时间</th>
-                <th>级别</th>
-                <th>类型</th>
-                <th>内容</th>
-              </tr>
-            </thead>
-            <tbody id="events-tbody"></tbody>
-          </table>
+
+        <div class="overflow-hidden rounded-xl border border-neutral-200/90 bg-white shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+          <div class="geist-table-wrap" tabindex="0" role="region" aria-label="运维事件日志列表">
+            <table>
+              <thead class="bg-neutral-50/90 text-left text-xs font-medium text-neutral-500">
+                <tr>
+                  <th class="border-b border-neutral-200/80 px-5 py-3">时间</th>
+                  <th class="border-b border-neutral-200/80 px-4 py-3">级别</th>
+                  <th class="border-b border-neutral-200/80 px-4 py-3">事件类型</th>
+                  <th class="border-b border-neutral-200/80 px-5 py-3">详情</th>
+                </tr>
+              </thead>
+              <tbody id="events-tbody" class="divide-y divide-neutral-100 text-sm"></tbody>
+            </table>
+          </div>
         </div>
       </section>
     </main>
   </div>
 
-  <!-- 节点编辑弹窗 -->
-  <div id="node-modal" class="modal-backdrop hidden">
-    <div class="modal">
-      <div class="modal-header">
-        <h3 id="node-modal-title">添加 VPS 节点</h3>
-        <button class="btn-icon" data-close-modal="node-modal">&times;</button>
+  <!-- 弹窗 1：添加 / 编辑 VPS 节点 -->
+  <dialog id="node-dialog" class="geist-dialog" closedby="any" aria-labelledby="node-modal-title">
+    <div class="flex items-start justify-between border-b border-neutral-200/80 px-6 py-5">
+      <div>
+        <h1 id="node-modal-title" class="text-base font-semibold tracking-tight text-neutral-900">添加 VPS 节点</h1>
+        <p class="mt-0.5 text-xs text-neutral-500">凭据使用 AES-256-GCM 加密保存在本地 SQLite，绝不明文展示。</p>
       </div>
-      <form id="node-form">
-        <input type="hidden" id="node-id">
-        <div class="form-grid">
-          <label class="field">
-            <span>节点名称 *</span>
-            <input id="node-name" required placeholder="例如：SG-1C1G-01">
-          </label>
-          <label class="field">
-            <span>主机 IP / 域名 *</span>
-            <input id="node-host" required placeholder="例如：1.2.3.4">
-          </label>
-          <label class="field">
-            <span>SSH 端口</span>
-            <input id="node-port" type="number" value="22" min="1" max="65535">
-          </label>
-          <label class="field">
-            <span>SSH 用户名</span>
-            <input id="node-user" value="root">
-          </label>
-          <label class="field">
-            <span>认证方式</span>
-            <select id="node-auth-type">
-              <option value="password">root 密码</option>
-              <option value="private_key">SSH 私钥</option>
-            </select>
-          </label>
-          <label class="field">
-            <span>Agent 本地监听地址</span>
-            <input id="node-listen-addr" value="127.0.0.1:18080">
-          </label>
-        </div>
-        <label class="field" id="node-password-field">
-          <span>SSH 密码 <small id="node-pw-hint" class="muted"></small></span>
-          <input id="node-password" type="password" placeholder="加密存储于本地 SQLite">
-        </label>
-        <label class="field hidden" id="node-pk-field">
-          <span>SSH 私钥内容 <small id="node-pk-hint" class="muted"></small></span>
-          <textarea id="node-private-key" rows="4" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"></textarea>
-        </label>
-        <div class="form-grid">
-          <label class="field">
-            <span>标签（逗号分隔）</span>
-            <input id="node-tags" placeholder="sg, 1c1g">
-          </label>
-          <label class="field">
-            <span>备注</span>
-            <input id="node-note" placeholder="可选备注">
-          </label>
-        </div>
-        <div id="node-form-error" class="alert alert-error hidden"></div>
-        <div class="modal-footer">
-          <button type="button" class="btn btn-ghost" data-close-modal="node-modal">取消</button>
-          <button type="submit" class="btn btn-primary">保存节点</button>
-        </div>
-      </form>
+      <button type="button" data-close-dialog="node-dialog" class="rounded-lg p-1.5 text-neutral-400 transition hover:bg-neutral-100 hover:text-neutral-700" aria-label="关闭弹窗">
+        <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
     </div>
-  </div>
 
-  <!-- 任务编辑弹窗 -->
-  <div id="task-modal" class="modal-backdrop hidden">
-    <div class="modal">
-      <div class="modal-header">
-        <h3 id="task-modal-title">新建推流任务</h3>
-        <button class="btn-icon" data-close-modal="task-modal">&times;</button>
-      </div>
-      <form id="task-form">
-        <input type="hidden" id="task-id">
-        <div class="form-grid">
-          <label class="field">
-            <span>任务名称 *</span>
-            <input id="task-name" required placeholder="例如：24h LoFi 音乐台">
+    <form id="node-form" class="flex min-h-0 flex-1 flex-col">
+      <input type="hidden" id="node-id">
+      <div class="flex-1 space-y-5 overflow-y-auto px-6 py-6">
+        <!-- 基础连接 -->
+        <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <label class="block space-y-1.5">
+            <span class="block text-xs font-medium text-neutral-700">节点名称 <span class="text-red-500">*</span></span>
+            <input id="node-name" required autofocus class="geist-input" placeholder="如：US-1C1G-01">
           </label>
-          <label class="field">
-            <span>目标 VPS 节点 *</span>
-            <select id="task-node-id" required></select>
+          <label class="block space-y-1.5">
+            <span class="block text-xs font-medium text-neutral-700">主机 IP / 域名 <span class="text-red-500">*</span></span>
+            <input id="node-host" required class="geist-input font-mono text-xs" placeholder="如：173.254.x.x">
           </label>
-          <label class="field">
-            <span>片源类型</span>
-            <select id="task-source-type">
-              <option value="local_file">VPS 本地视频文件 (local_file)</option>
-              <option value="douyin">抖音直播转播 (douyin)</option>
-              <option value="playlist">FFmpeg concat 播放列表 (playlist)</option>
-              <option value="remote_url">远程拉流 URL (remote_url)</option>
-            </select>
+          <label class="block space-y-1.5">
+            <span class="block text-xs font-medium text-neutral-700">SSH 端口</span>
+            <input id="node-port" type="number" value="22" min="1" max="65535" class="geist-input font-mono text-xs">
           </label>
-          <label class="field">
-            <span>RTMP 推流地址</span>
-            <input id="task-rtmp-url" value="rtmp://a.rtmp.youtube.com/live2">
+          <label class="block space-y-1.5">
+            <span class="block text-xs font-medium text-neutral-700">SSH 用户名</span>
+            <input id="node-user" value="root" class="geist-input font-mono text-xs">
           </label>
         </div>
 
-        <label class="field">
-          <span>片源路径 / URL *</span>
-          <div id="task-video-picker-wrap" class="input-with-btn" style="margin-bottom:6px">
-            <select id="task-video-picker">
+        <!-- 认证切换 -->
+        <div class="space-y-3 border-t border-neutral-100 pt-5">
+          <div class="flex items-center justify-between">
+            <span class="text-xs font-medium text-neutral-700">SSH 认证方式</span>
+            <div class="inline-flex rounded-lg border border-neutral-200 bg-neutral-50 p-0.5">
+              <button type="button" data-auth-choice="password" class="auth-choice-btn rounded-md bg-white px-3 py-1 text-xs font-medium text-neutral-900 shadow-xs transition">Root 密码</button>
+              <button type="button" data-auth-choice="private_key" class="auth-choice-btn rounded-md px-3 py-1 text-xs font-medium text-neutral-500 transition hover:text-neutral-900">SSH 私钥</button>
+            </div>
+            <input type="hidden" id="node-auth-type" value="password">
+          </div>
+
+          <label id="node-password-field" class="block space-y-1.5">
+            <span class="block text-xs font-medium text-neutral-700">SSH 密码 <span id="node-pw-hint" class="font-normal text-neutral-400"></span></span>
+            <input id="node-password" type="password" class="geist-input" placeholder="输入 root 登录密码">
+          </label>
+
+          <label id="node-pk-field" class="hidden space-y-1.5">
+            <span class="block text-xs font-medium text-neutral-700">SSH 私钥内容 <span id="node-pk-hint" class="font-normal text-neutral-400"></span></span>
+            <textarea id="node-private-key" rows="4" class="geist-input font-mono text-xs" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"></textarea>
+          </label>
+        </div>
+
+        <!-- 标签备注与高级项 -->
+        <div class="grid grid-cols-1 gap-4 border-t border-neutral-100 pt-5 sm:grid-cols-2">
+          <label class="block space-y-1.5">
+            <span class="block text-xs font-medium text-neutral-700">标签（逗号分隔）</span>
+            <input id="node-tags" class="geist-input" placeholder="如：us, 1c1g">
+          </label>
+          <label class="block space-y-1.5">
+            <span class="block text-xs font-medium text-neutral-700">备注</span>
+            <input id="node-note" class="geist-input" placeholder="可选说明">
+          </label>
+        </div>
+
+        <details class="rounded-lg border border-neutral-200/80 bg-neutral-50/50 px-4 py-2.5 text-xs">
+          <summary class="font-medium text-neutral-600 select-none">高级设置（Agent 本地监听端口）</summary>
+          <div class="mt-3 pb-1">
+            <label class="block space-y-1.5">
+              <span class="block text-xs text-neutral-500">stream-agent 仅监听 VPS 本机回环端口（经 SSH 隧道访问，无需改动）</span>
+              <input id="node-listen-addr" value="127.0.0.1:18080" class="geist-input font-mono text-xs">
+            </label>
+          </div>
+        </details>
+
+        <div id="node-form-error" class="hidden rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700"></div>
+      </div>
+
+      <div class="flex items-center justify-end gap-2.5 border-t border-neutral-200/80 bg-neutral-50/70 px-6 py-4">
+        <button type="button" data-close-dialog="node-dialog" class="rounded-lg border border-neutral-200 bg-white px-4 py-2 text-xs font-medium text-neutral-700 transition hover:bg-neutral-50">
+          取消
+        </button>
+        <button type="submit" class="rounded-lg bg-neutral-900 px-4 py-2 text-xs font-medium text-white shadow-xs transition hover:bg-neutral-800">
+          保存节点
+        </button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- 弹窗 2：新建 / 编辑推流任务（卡片式片源切换 + 分区清晰） -->
+  <dialog id="task-dialog" class="geist-dialog geist-dialog-lg" closedby="any" aria-labelledby="task-modal-title">
+    <div class="flex items-start justify-between border-b border-neutral-200/80 px-6 py-5">
+      <div>
+        <h1 id="task-modal-title" class="text-base font-semibold tracking-tight text-neutral-900">新建推流任务</h1>
+        <p class="mt-0.5 text-xs text-neutral-500">选择片源模式、目标 VPS 与 YouTube 推流码；推流码仅在点击“启动”时通过加密隧道下发。</p>
+      </div>
+      <button type="button" data-close-dialog="task-dialog" class="rounded-lg p-1.5 text-neutral-400 transition hover:bg-neutral-100 hover:text-neutral-700" aria-label="关闭弹窗">
+        <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+
+    <form id="task-form" class="flex min-h-0 flex-1 flex-col">
+      <input type="hidden" id="task-id">
+      <input type="hidden" id="task-source-type" value="local_file">
+
+      <div class="flex-1 space-y-6 overflow-y-auto px-6 py-6">
+        <!-- 分区 1：片源类型可视化卡片 -->
+        <div class="space-y-2">
+          <span class="block text-xs font-medium text-neutral-700">选择推流模式</span>
+          <div class="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+            <button type="button" class="source-card active" data-source-card="local_file">
+              <span class="text-xs font-semibold text-neutral-900">VPS 本地视频</span>
+              <span class="text-[11px] leading-snug text-neutral-500">单文件 24h 循环</span>
+            </button>
+            <button type="button" class="source-card" data-source-card="douyin">
+              <span class="text-xs font-semibold text-neutral-900">抖音直播转播</span>
+              <span class="text-[11px] leading-snug text-neutral-500">1h 录播 + 下播垫播</span>
+            </button>
+            <button type="button" class="source-card" data-source-card="playlist">
+              <span class="text-xs font-semibold text-neutral-900">播放列表</span>
+              <span class="text-[11px] leading-snug text-neutral-500">concat 多文件轮播</span>
+            </button>
+            <button type="button" class="source-card" data-source-card="remote_url">
+              <span class="text-xs font-semibold text-neutral-900">远程流 URL</span>
+              <span class="text-[11px] leading-snug text-neutral-500">HLS / FLV / RTMP</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- 分区 2：任务名称与目标节点 -->
+        <div class="grid grid-cols-1 gap-4 border-t border-neutral-100 pt-5 sm:grid-cols-2">
+          <label class="block space-y-1.5">
+            <span class="block text-xs font-medium text-neutral-700">任务名称 <span class="text-red-500">*</span></span>
+            <input id="task-name" required autofocus class="geist-input" placeholder="如：24h LoFi 音乐台">
+          </label>
+          <label class="block space-y-1.5">
+            <span class="block text-xs font-medium text-neutral-700">目标 VPS 节点 <span class="text-red-500">*</span></span>
+            <select id="task-node-id" required class="geist-input"></select>
+          </label>
+        </div>
+
+        <!-- 分区 3：片源地址与在线检测 -->
+        <div class="space-y-3 border-t border-neutral-100 pt-5">
+          <div id="task-video-picker-wrap" class="space-y-1.5">
+            <div class="flex items-center justify-between">
+              <span class="text-xs font-medium text-neutral-700">快速选择 VPS 素材库视频</span>
+              <button type="button" id="btn-reload-picker" class="text-[11px] font-medium text-neutral-500 underline-offset-2 hover:text-neutral-900 hover:underline">刷新列表</button>
+            </div>
+            <select id="task-video-picker" class="geist-input text-xs">
               <option value="">-- 可快速选择该 VPS 素材库中的视频 --</option>
             </select>
-            <button type="button" id="btn-reload-picker" class="btn btn-ghost btn-sm">刷新素材</button>
-          </div>
-          <div class="input-with-btn">
-            <input id="task-source-path" required placeholder="/opt/yt-livehub/videos/loop.mp4">
-            <button type="button" id="btn-check-file" class="btn btn-ghost btn-sm">检测远端文件</button>
-            <button type="button" id="btn-probe-douyin" class="btn btn-ghost btn-sm hidden">VPS 检测直播间</button>
-          </div>
-          <div id="file-check-result" class="helper-box hidden"></div>
-        </label>
-
-        <!-- 抖音转播专属设置区 -->
-        <div id="douyin-task-options" class="sub-card hidden" style="margin-bottom:12px">
-          <div class="form-grid">
-            <label class="field">
-              <span>拉流清晰度</span>
-              <select id="task-douyin-quality">
-                <option value="ORIGIN">原画 (ORIGIN)</option>
-                <option value="FULL_HD1">超清 (FULL_HD1)</option>
-                <option value="HD1">高清 (HD1)</option>
-                <option value="SD2">标清 (SD2)</option>
-                <option value="SD1">流畅 (SD1)</option>
-              </select>
-            </label>
-            <label class="field">
-              <span>主播下播后动作</span>
-              <select id="task-douyin-offline">
-                <option value="stop">直接停止任务（适合首次直播先存录播）</option>
-                <option value="replay">自动用最近 1 小时录播循环推流</option>
-                <option value="video">自动用指定的 VPS 视频循环推流</option>
-              </select>
-            </label>
           </div>
 
-          <div id="douyin-fallback-video-wrap" class="field hidden">
-            <span>指定下播垫播视频（VPS 路径）</span>
-            <div class="input-with-btn" style="margin-bottom:6px">
-              <select id="task-fallback-picker">
+          <label class="block space-y-1.5">
+            <span id="task-source-label" class="block text-xs font-medium text-neutral-700">片源文件路径 <span class="text-red-500">*</span></span>
+            <div class="flex gap-2">
+              <input id="task-source-path" required class="geist-input flex-1 font-mono text-xs" placeholder="/opt/yt-livehub/videos/loop.mp4">
+              <button type="button" id="btn-check-file" class="shrink-0 rounded-lg border border-neutral-200 bg-white px-3 py-2 text-xs font-medium text-neutral-700 transition hover:bg-neutral-50">
+                检测编码
+              </button>
+              <button type="button" id="btn-probe-douyin" class="hidden shrink-0 rounded-lg border border-neutral-200 bg-white px-3 py-2 text-xs font-medium text-neutral-700 transition hover:bg-neutral-50">
+                VPS 检测直播间
+              </button>
+            </div>
+          </label>
+
+          <div id="file-check-result" class="hidden rounded-lg border border-neutral-200 bg-neutral-50 px-3.5 py-2.5 text-xs"></div>
+
+          <!-- 抖音专属配置面板 -->
+          <div id="douyin-task-options" class="hidden space-y-4 rounded-xl border border-neutral-200/90 bg-neutral-50/70 p-4">
+            <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <label class="block space-y-1.5">
+                <span class="block text-xs font-medium text-neutral-700">拉流清晰度</span>
+                <select id="task-douyin-quality" class="geist-input bg-white text-xs">
+                  <option value="ORIGIN">原画 (ORIGIN)</option>
+                  <option value="FULL_HD1">超清 (FULL_HD1)</option>
+                  <option value="HD1">高清 (HD1)</option>
+                  <option value="SD2">标清 (SD2)</option>
+                  <option value="SD1">流畅 (SD1)</option>
+                </select>
+              </label>
+              <label class="block space-y-1.5">
+                <span class="block text-xs font-medium text-neutral-700">主播下播后动作</span>
+                <select id="task-douyin-offline" class="geist-input bg-white text-xs">
+                  <option value="stop">直接停止任务（适合首次直播先存录播）</option>
+                  <option value="replay">自动用最近 1 小时录播循环推流</option>
+                  <option value="video">自动用指定的 VPS 视频循环推流</option>
+                </select>
+              </label>
+            </div>
+
+            <div id="douyin-fallback-video-wrap" class="hidden space-y-2">
+              <div class="flex items-center justify-between">
+                <span class="text-xs font-medium text-neutral-700">指定下播垫播视频（VPS 路径）</span>
+                <button type="button" id="btn-reload-fallback-picker" class="text-[11px] font-medium text-neutral-500 hover:text-neutral-900 hover:underline">刷新素材</button>
+              </div>
+              <select id="task-fallback-picker" class="geist-input bg-white text-xs">
                 <option value="">-- 从目标 VPS 素材库选择视频 --</option>
               </select>
-              <button type="button" id="btn-reload-fallback-picker" class="btn btn-ghost btn-sm">刷新素材</button>
+              <input id="task-douyin-fallback-video" type="text" class="geist-input bg-white font-mono text-xs" placeholder="/opt/yt-livehub/videos/fallback.mp4">
             </div>
-            <input id="task-douyin-fallback-video" type="text" placeholder="/opt/yt-livehub/videos/fallback.mp4">
-          </div>
 
-          <div class="checkbox-row" style="margin-bottom:0">
-            <label class="checkbox">
-              <input id="task-douyin-record" type="checkbox" checked>
-              <span>边推边保存最近 1 小时录播（自动删旧，存于 VPS 素材库）</span>
-            </label>
-            <label class="checkbox">
-              <input id="task-douyin-switch-back" type="checkbox" checked>
-              <span>垫播期间主播重新开播自动切回抖音直播</span>
-            </label>
+            <div class="space-y-2 pt-1">
+              <label class="flex items-center gap-2 text-xs text-neutral-700">
+                <input id="task-douyin-record" type="checkbox" checked class="h-3.5 w-3.5 rounded border-neutral-300 accent-neutral-900">
+                <span>边推边滚动保存最近 1 小时录播（自动删旧切片，存至 VPS 素材库）</span>
+              </label>
+              <label class="flex items-center gap-2 text-xs text-neutral-700">
+                <input id="task-douyin-switch-back" type="checkbox" checked class="h-3.5 w-3.5 rounded border-neutral-300 accent-neutral-900">
+                <span>垫播期间主播重新开播后，自动切回抖音实时转播</span>
+              </label>
+            </div>
+            <p class="text-[11px] text-neutral-500">若个别直播间原画为 HEVC 导致 -c copy 推流异常，将清晰度切换为「超清 / 高清」即可稳定直推。</p>
           </div>
-          <p class="muted" style="font-size:12px;margin-top:6px">提示：若某直播间原画为 HEVC 导致 -c copy 异常，切到“超清/高清”通常即可零转码稳定推流。</p>
         </div>
 
-        <label class="field">
-          <span>YouTube 推流码 (Stream Key) <small id="task-key-hint" class="muted">可先留空占位，开始推流前填写</small></span>
-          <input id="task-stream-key" type="password" placeholder="xxxx-xxxx-xxxx-xxxx-xxxx">
-        </label>
+        <!-- 分区 4：YouTube 推流目标 -->
+        <div class="grid grid-cols-1 gap-4 border-t border-neutral-100 pt-5 sm:grid-cols-2">
+          <label class="block space-y-1.5">
+            <span class="block text-xs font-medium text-neutral-700">YouTube RTMP 地址</span>
+            <input id="task-rtmp-url" value="rtmp://a.rtmp.youtube.com/live2" class="geist-input font-mono text-xs">
+          </label>
+          <label class="block space-y-1.5">
+            <span class="block text-xs font-medium text-neutral-700">推流码 (Stream Key) <span id="task-key-hint" class="font-normal text-neutral-400"></span></span>
+            <input id="task-stream-key" type="password" class="geist-input font-mono text-xs" placeholder="xxxx-xxxx-xxxx-xxxx-xxxx">
+          </label>
+        </div>
 
-        <div class="checkbox-row">
-          <label class="checkbox" id="wrap-loop">
-            <input id="task-loop" type="checkbox" checked>
+        <!-- 分区 5：推流与恢复选项 -->
+        <div class="flex flex-wrap gap-x-6 gap-y-2.5 border-t border-neutral-100 pt-5">
+          <label id="wrap-loop" class="flex items-center gap-2 text-xs text-neutral-700">
+            <input id="task-loop" type="checkbox" checked class="h-3.5 w-3.5 rounded border-neutral-300 accent-neutral-900">
             <span>循环播放 (-stream_loop -1)</span>
           </label>
-          <label class="checkbox">
-            <input id="task-copy" type="checkbox" checked>
-            <span>零转码直推 (-c copy，1C1G 强烈推荐)</span>
+          <label class="flex items-center gap-2 text-xs text-neutral-700">
+            <input id="task-copy" type="checkbox" checked class="h-3.5 w-3.5 rounded border-neutral-300 accent-neutral-900">
+            <span>零转码直推 (-c copy，1C1G 推荐)</span>
           </label>
-          <label class="checkbox" id="wrap-read-native">
-            <input id="task-read-native" type="checkbox" checked>
-            <span>按原生帧率限速 (-re)</span>
+          <label id="wrap-read-native" class="flex items-center gap-2 text-xs text-neutral-700">
+            <input id="task-read-native" type="checkbox" checked class="h-3.5 w-3.5 rounded border-neutral-300 accent-neutral-900">
+            <span>原生帧率限速 (-re)</span>
           </label>
-          <label class="checkbox">
-            <input id="task-auto-recover" type="checkbox" checked>
+          <label class="flex items-center gap-2 text-xs text-neutral-700">
+            <input id="task-auto-recover" type="checkbox" checked class="h-3.5 w-3.5 rounded border-neutral-300 accent-neutral-900">
             <span>节点重启自动恢复</span>
           </label>
         </div>
 
-        <label class="field">
-          <span>附加 FFmpeg 参数（可选，空格分隔）</span>
-          <input id="task-extra-args" placeholder="一般留空即可">
+        <details class="rounded-lg border border-neutral-200/80 bg-neutral-50/50 px-4 py-2.5 text-xs">
+          <summary class="font-medium text-neutral-600 select-none">高级参数（附加 FFmpeg 参数）</summary>
+          <div class="mt-3 pb-1">
+            <input id="task-extra-args" class="geist-input font-mono text-xs" placeholder="一般留空即可，多个参数以空格分隔">
+          </div>
+        </details>
+
+        <div id="task-form-warn" class="hidden rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-800"></div>
+        <div id="task-form-error" class="hidden rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700"></div>
+      </div>
+
+      <div class="flex items-center justify-end gap-2.5 border-t border-neutral-200/80 bg-neutral-50/70 px-6 py-4">
+        <button type="button" data-close-dialog="task-dialog" class="rounded-lg border border-neutral-200 bg-white px-4 py-2 text-xs font-medium text-neutral-700 transition hover:bg-neutral-50">
+          取消
+        </button>
+        <button type="submit" class="rounded-lg bg-neutral-900 px-4 py-2 text-xs font-medium text-white shadow-xs transition hover:bg-neutral-800">
+          保存任务
+        </button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- 弹窗 3：抖音全局设置 -->
+  <dialog id="douyin-settings-dialog" class="geist-dialog" closedby="any" aria-labelledby="douyin-settings-title">
+    <div class="flex items-start justify-between border-b border-neutral-200/80 px-6 py-5">
+      <div>
+        <h1 id="douyin-settings-title" class="text-base font-semibold tracking-tight text-neutral-900">抖音转播全局设置</h1>
+        <p class="mt-0.5 text-xs text-neutral-500">Cookie 经 AES-256-GCM 加密保存在控制端，不落 VPS 磁盘。</p>
+      </div>
+      <button type="button" data-close-dialog="douyin-settings-dialog" class="rounded-lg p-1.5 text-neutral-400 transition hover:bg-neutral-100 hover:text-neutral-700" aria-label="关闭弹窗">
+        <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+
+    <form id="douyin-settings-form" class="flex min-h-0 flex-1 flex-col">
+      <div class="space-y-5 px-6 py-6">
+        <div class="rounded-lg border border-neutral-200 bg-neutral-50 px-3.5 py-3 text-xs leading-relaxed text-neutral-600">
+          默认由 VPS 端自动获取 <code class="font-mono text-neutral-900">ttwid</code> 解析抖音直播间；如果海外 VPS 遇到 HTTP 444 风控，可从浏览器 <code class="font-mono text-neutral-900">live.douyin.com</code> 复制 Cookie 粘贴至此。
+        </div>
+
+        <label class="block space-y-1.5">
+          <span class="block text-xs font-medium text-neutral-700">全局抖音 Cookie <span id="douyin-cookie-hint" class="font-normal text-neutral-400"></span></span>
+          <textarea id="douyin-cookie-input" rows="3" class="geist-input font-mono text-xs" placeholder="留空则保持原 Cookie 不变"></textarea>
         </label>
 
-        <div id="task-form-warn" class="alert alert-warn hidden"></div>
-        <div id="task-form-error" class="alert alert-error hidden"></div>
-        <div class="modal-footer">
-          <button type="button" class="btn btn-ghost" data-close-modal="task-modal">取消</button>
-          <button type="submit" class="btn btn-primary">保存任务</button>
-        </div>
-      </form>
-    </div>
-  </div>
-
-  <!-- 抖音全局设置弹窗 -->
-  <div id="douyin-settings-modal" class="modal-backdrop hidden">
-    <div class="modal">
-      <div class="modal-header">
-        <h3>抖音转播全局设置</h3>
-        <button class="btn-icon" data-close-modal="douyin-settings-modal">&times;</button>
-      </div>
-      <form id="douyin-settings-form">
-        <p class="muted" style="margin-bottom:12px">默认由 VPS 端自动获取 ttwid 解析抖音直播间；如海外 VPS 遇到 HTTP 444 风控，可在此填入浏览器登录后的抖音 Cookie（AES-256-GCM 加密保存在控制端，不落 VPS 磁盘）。</p>
-        <label class="field">
-          <span>全局抖音 Cookie（可选）<small id="douyin-cookie-hint" class="muted"></small></span>
-          <textarea id="douyin-cookie-input" rows="3" placeholder="留空表示保持原值不变；如遇 444 可从浏览器 live.douyin.com 复制 Cookie 粘贴至此"></textarea>
+        <label class="flex items-center gap-2 text-xs text-neutral-700">
+          <input id="douyin-cookie-clear" type="checkbox" class="h-3.5 w-3.5 rounded border-neutral-300 accent-neutral-900">
+          <span>清空已保存的全局 Cookie</span>
         </label>
-        <div class="checkbox-row" style="margin-top:0">
-          <label class="checkbox">
-            <input id="douyin-cookie-clear" type="checkbox">
-            <span>清空已保存的 Cookie</span>
-          </label>
-        </div>
-        <label class="field">
-          <span>垫播期间重新开播检测间隔（秒，建议 60）</span>
-          <input id="douyin-check-interval" type="number" min="15" max="3600" value="60">
+
+        <label class="block space-y-1.5 border-t border-neutral-100 pt-4">
+          <span class="block text-xs font-medium text-neutral-700">垫播期间重新开播检测间隔（秒）</span>
+          <input id="douyin-check-interval" type="number" min="15" max="3600" value="60" class="geist-input w-40 font-mono text-xs">
+          <span class="block text-[11px] text-neutral-400">推荐 60 秒，过短可能增加抖音风控概率。</span>
         </label>
-        <div id="douyin-settings-error" class="alert alert-error hidden"></div>
-        <div class="modal-footer">
-          <button type="button" class="btn btn-ghost" data-close-modal="douyin-settings-modal">取消</button>
-          <button type="submit" class="btn btn-primary">保存设置</button>
+
+        <div id="douyin-settings-error" class="hidden rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700"></div>
+      </div>
+
+      <div class="flex items-center justify-end gap-2.5 border-t border-neutral-200/80 bg-neutral-50/70 px-6 py-4">
+        <button type="button" data-close-dialog="douyin-settings-dialog" class="rounded-lg border border-neutral-200 bg-white px-4 py-2 text-xs font-medium text-neutral-700 transition hover:bg-neutral-50">
+          取消
+        </button>
+        <button type="submit" class="rounded-lg bg-neutral-900 px-4 py-2 text-xs font-medium text-white shadow-xs transition hover:bg-neutral-800">
+          保存设置
+        </button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- 弹窗 4：详情 / 日志查看 -->
+  <dialog id="detail-dialog" class="geist-dialog" closedby="any" aria-labelledby="detail-modal-title">
+    <div class="flex items-start justify-between border-b border-neutral-200/80 px-6 py-5">
+      <div>
+        <h1 id="detail-modal-title" class="text-base font-semibold tracking-tight text-neutral-900">执行详情</h1>
+        <p id="detail-modal-sub" class="mt-0.5 text-xs text-neutral-500">诊断输出与操作记录</p>
+      </div>
+      <button type="button" data-close-dialog="detail-dialog" class="rounded-lg p-1.5 text-neutral-400 transition hover:bg-neutral-100 hover:text-neutral-700" aria-label="关闭弹窗">
+        <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+    <div class="min-h-0 flex-1 overflow-y-auto px-6 py-5">
+      <pre id="detail-modal-body" class="max-h-[420px] overflow-auto rounded-xl border border-neutral-200 bg-neutral-50 p-4 font-mono text-xs leading-relaxed text-neutral-800 whitespace-pre-wrap break-all"></pre>
+    </div>
+    <div class="flex items-center justify-end border-t border-neutral-200/80 bg-neutral-50/70 px-6 py-4">
+      <button type="button" data-close-dialog="detail-dialog" class="rounded-lg bg-neutral-900 px-4 py-2 text-xs font-medium text-white transition hover:bg-neutral-800">
+        知道了
+      </button>
+    </div>
+  </dialog>
+
+  <!-- 弹窗 5：自定义 Vercel 风格确认弹窗（彻底替换原生 confirm） -->
+  <dialog id="confirm-dialog" class="geist-dialog geist-dialog-sm" closedby="any" aria-labelledby="confirm-title">
+    <div class="px-6 pt-6 pb-5">
+      <div class="flex items-start gap-3.5">
+        <div id="confirm-icon-wrap" class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-red-200 bg-red-50 text-red-600">
+          <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>
+          </svg>
         </div>
-      </form>
-    </div>
-  </div>
-
-  <!-- 通用详情 / 部署结果弹窗 -->
-  <div id="detail-modal" class="modal-backdrop hidden">
-    <div class="modal">
-      <div class="modal-header">
-        <h3 id="detail-modal-title">详情</h3>
-        <button class="btn-icon" data-close-modal="detail-modal">&times;</button>
-      </div>
-      <pre id="detail-modal-body" class="code-box"></pre>
-      <div class="modal-footer">
-        <button type="button" class="btn btn-primary" data-close-modal="detail-modal">关闭</button>
+        <div class="min-w-0 flex-1">
+          <h1 id="confirm-title" class="text-base font-semibold tracking-tight text-neutral-900">确认操作</h1>
+          <p id="confirm-message" class="mt-1.5 text-sm leading-relaxed text-neutral-600"></p>
+        </div>
       </div>
     </div>
-  </div>
+    <form method="dialog" class="flex items-center justify-end gap-2.5 border-t border-neutral-200/80 bg-neutral-50/70 px-6 py-4">
+      <button type="submit" value="cancel" autofocus class="rounded-lg border border-neutral-200 bg-white px-4 py-2 text-xs font-medium text-neutral-700 transition hover:bg-neutral-50">
+        取消
+      </button>
+      <button id="confirm-ok-btn" type="submit" value="confirm" class="rounded-lg bg-red-600 px-4 py-2 text-xs font-medium text-white shadow-xs transition hover:bg-red-700">
+        确认
+      </button>
+    </form>
+  </dialog>
 
-  <!-- Toast 提示 -->
-  <div id="toast-root" class="toast-root"></div>
+  <!-- Toast 通知栈 -->
+  <div id="toast-root" class="pointer-events-none fixed right-5 bottom-5 z-50 flex flex-col items-end gap-2" aria-live="polite"></div>
 
   <script src="/app.js"></script>
 </body>

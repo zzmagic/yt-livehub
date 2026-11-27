@@ -1,7 +1,11 @@
-.PHONY: build-agent build-hub build run test clean
+.PHONY: build-css build-agent build-hub build run test clean
 
 VERSION ?= dev
 LDFLAGS := -s -w -X yt-livehub/protocol.Version=$(VERSION)
+
+## 使用 Tailwind CSS v4 编译前端样式到 livehub/api/web/style.css（零 node_modules 污染仓库）
+build-css:
+	npx -y -p tailwindcss@4 -p @tailwindcss/cli@4 sh -c 'NODE_PATH=$$(dirname $$(dirname $$(which tailwindcss))) tailwindcss -i livehub/api/tailwind.css -o livehub/api/web/style.css --minify'
 
 ## 交叉编译 linux/amd64 版 stream-agent 输出至 stream-agent/bin/stream-agent
 build-agent:

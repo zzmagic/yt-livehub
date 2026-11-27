@@ -1,0 +1,223 @@
+@import "tailwindcss";
+@source "./web/index.html";
+@source "./web/app.js";
+
+@theme {
+  --font-sans: "Geist", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+@layer base {
+  html {
+    color-scheme: light;
+    overflow-y: scroll;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  @supports (scrollbar-gutter: stable) {
+    html {
+      overflow-y: auto;
+      scrollbar-gutter: stable;
+    }
+  }
+
+  body {
+    font-family: var(--font-sans);
+    background-color: #fafafa;
+    color: #171717;
+    margin: 0;
+  }
+
+  button:not(:disabled),
+  select:not(:disabled),
+  summary {
+    cursor: pointer;
+  }
+}
+
+/* Vercel 风格极淡点阵背景（用于登录页） */
+.bg-vercel-grid {
+  background-color: #fafafa;
+  background-image: radial-gradient(#e5e5e5 1px, transparent 1px);
+  background-size: 20px 20px;
+}
+
+/* 原生 <dialog> 弹窗规范：不无条件设 display，按 modern-web-guidance 防止背景滚动穿透 */
+dialog.geist-dialog {
+  padding: 0;
+  margin: auto;
+  border: 1px solid #e5e5e5;
+  border-radius: 14px;
+  background: #ffffff;
+  color: #171717;
+  width: min(640px, calc(100vw - 2rem));
+  max-height: min(88vh, 860px);
+  box-shadow:
+    0 24px 48px -12px rgba(0, 0, 0, 0.14),
+    0 4px 12px -2px rgba(0, 0, 0, 0.05);
+  opacity: 0;
+  transform: translateY(6px) scale(0.985);
+  transition:
+    opacity 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    overlay 160ms allow-discrete,
+    display 160ms allow-discrete;
+}
+
+dialog.geist-dialog.geist-dialog-sm {
+  width: min(440px, calc(100vw - 2rem));
+}
+
+dialog.geist-dialog.geist-dialog-lg {
+  width: min(740px, calc(100vw - 2rem));
+}
+
+dialog.geist-dialog[open] {
+  display: flex;
+  flex-direction: column;
+  opacity: 1;
+  transform: translateY(0) scale(1);
+}
+
+@starting-style {
+  dialog.geist-dialog[open] {
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+  }
+}
+
+dialog.geist-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.geist-dialog::backdrop {
+  background: rgba(10, 10, 10, 0.32);
+  backdrop-filter: blur(2px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+  opacity: 0;
+  transition:
+    opacity 160ms ease,
+    overlay 160ms allow-discrete,
+    display 160ms allow-discrete;
+}
+
+dialog.geist-dialog[open]::backdrop {
+  opacity: 1;
+}
+
+@starting-style {
+  dialog.geist-dialog[open]::backdrop {
+    opacity: 0;
+  }
+}
+
+/* 响应式表格滚动容器与表头粘性定位 */
+.geist-table-wrap {
+  overflow-x: auto;
+  max-inline-size: 100%;
+  container-type: inline-size;
+}
+
+.geist-table-wrap table {
+  border-collapse: separate;
+  border-spacing: 0;
+  width: 100%;
+}
+
+.geist-table-wrap thead {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 1;
+}
+
+/* 拖拽上传区高亮 */
+.dropzone-active {
+  border-color: #171717 !important;
+  background-color: #f5f5f5 !important;
+}
+
+/* 推流中呼吸脉动圆点 */
+@keyframes pulse-live {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.85);
+  }
+}
+
+.dot-pulse {
+  animation: pulse-live 1.8s ease-in-out infinite;
+}
+
+/* 优雅的 Toast 入场动画 */
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.animate-toast {
+  animation: toast-in 180ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* 精致自定义输入框与选择框过渡 */
+.geist-input {
+  width: 100%;
+  border-radius: 8px;
+  border: 1px solid #e5e5e5;
+  background-color: #ffffff;
+  padding: 0.5rem 0.75rem;
+  font-size: 0.875rem;
+  line-height: 1.4;
+  color: #171717;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.geist-input::placeholder {
+  color: #a3a3a3;
+}
+
+.geist-input:hover {
+  border-color: #c4c4c4;
+}
+
+.geist-input:focus {
+  outline: none;
+  border-color: #171717;
+  box-shadow: 0 0 0 3px rgba(23, 23, 23, 0.08);
+}
+
+/* 卡片式选择器 */
+.source-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.25rem;
+  padding: 0.75rem 0.875rem;
+  border-radius: 10px;
+  border: 1px solid #e5e5e5;
+  background: #ffffff;
+  text-align: left;
+  transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
+}
+
+.source-card:hover {
+  border-color: #a3a3a3;
+  background: #fafafa;
+}
+
+.source-card.active {
+  border-color: #171717;
+  background: #fafafa;
+  box-shadow: 0 0 0 1px #171717;
+}
