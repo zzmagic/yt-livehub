@@ -17,6 +17,7 @@
 ```text
 yt-livehub/
 ├── livehub/          # 控制端（API、内嵌 Web 页面、SQLite 加密存储、SSH 部署、双向巡检）
+│   └── bin/          # 本机编译产物：livehub（根目录软链接 ./hub 指向此处）
 ├── stream-agent/     # VPS 执行端（FFmpeg 封装、状态机、看门狗、本地 HTTP 接口）
 │   └── bin/          # 放传给 VPS(linux/amd64) 的 2 个二进制：stream-agent 与 ffmpeg
 ├── protocol/         # 两端共用的状态枚举、接口结构与脱敏工具
@@ -43,9 +44,9 @@ make build-agent
 # 开发直接运行
 make run
 
-# 或编译为内嵌 Web 界面的单文件可执行程序
+# 或编译为内嵌 Web 界面的单文件可执行程序（输出至 livehub/bin/livehub，并自动在根目录创建软链接 ./hub）
 make build-hub
-./livehub-bin
+./hub
 ```
 
 首次启动会自动在 `./data/` 生成加密主密钥 `master.key`、SQLite 数据库 `livehub.db`，并在终端打印一次随机生成的**管理员登录口令**。随后打开浏览器访问：

@@ -12,9 +12,11 @@ build-agent:
 	mkdir -p stream-agent/bin
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w -X yt-livehub/protocol.AgentVersion=$(AGENT_VERSION)" -o stream-agent/bin/stream-agent ./stream-agent
 
-## 编译本机可运行的 livehub（内嵌 Web 管理页）
+## 编译本机可运行的 livehub（内嵌 Web 管理页），并在根目录创建快捷软链接 hub
 build-hub:
-	CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X yt-livehub/protocol.HubVersion=$(HUB_VERSION)" -o livehub-bin ./livehub
+	mkdir -p livehub/bin
+	CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X yt-livehub/protocol.HubVersion=$(HUB_VERSION)" -o livehub/bin/livehub ./livehub
+	ln -sfn livehub/bin/livehub hub
 
 ## 同时构建 agent 与 hub
 build: build-agent build-hub
@@ -28,4 +30,4 @@ test:
 	go test -race -v ./...
 
 clean:
-	rm -f livehub-bin stream-agent/bin/stream-agent
+	rm -f hub livehub/bin/livehub stream-agent/bin/stream-agent

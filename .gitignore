@@ -7,6 +7,8 @@ data/
 
 # 本地编译产物与手动拷贝的二进制
 livehub/livehub
-/livehub-bin
+livehub/bin/*
+!livehub/bin/.gitkeep
+/hub
 stream-agent/bin/*
 !stream-agent/bin/.gitkeep
