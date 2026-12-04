@@ -49,40 +49,28 @@ func TestAPIForcedAuthAndStreamKeyConflict(t *testing.T) {
 	}
 	defer st.Close()
 
-	auth, genPW, err := NewAuthManager(ctx, st, "")
-	if err != nil || genPW == "" {
-		t.Fatalf("NewAuthManager expected generated password, got pw=%q err=%v", genPW, err)
-	}
+	// 本地工具已注释密码鉴权拦截，此处验证免密直接访问受保护接口与 Stream Key 并发冲突控制。
+	/*
+		auth, genPW, err := NewAuthManager(ctx, st, "")
+		if err != nil || genPW == "" {
+			t.Fatalf("NewAuthManager expected generated password, got pw=%q err=%v", genPW, err)
+		}
+	*/
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	svc := service.New(st, nil, stubAgent{}, nil, nil, time.Second, logger)
-	srv := New(svc, auth, logger)
+	srv := New(svc, nil, logger)
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
-	// 1. 未登录访问受保护接口必须返回 401。
+	// 1. 免密模式下可直接访问接口。
 	resp, err := http.Get(ts.URL + "/api/v1/nodes")
 	if err != nil {
 		t.Fatalf("GET nodes: %v", err)
 	}
 	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("expected 401 without login, got %d", resp.StatusCode)
-	}
-
-	// 2. 登录获取 Bearer Token。
-	loginBody, _ := json.Marshal(map[string]string{"password": genPW})
-	resp, err = http.Post(ts.URL+"/api/v1/auth/login", "application/json", bytes.NewReader(loginBody))
-	if err != nil || resp.StatusCode != http.StatusOK {
-		t.Fatalf("login failed: code=%d err=%v", resp.StatusCode, err)
-	}
-	var loginResp struct {
-		Token string `json:"token"`
-	}
-	_ = json.NewDecoder(resp.Body).Decode(&loginResp)
-	_ = resp.Body.Close()
-	if loginResp.Token == "" {
-		t.Fatal("expected non-empty session token")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 in passwordless local mode, got %d", resp.StatusCode)
 	}
 
 	doAuthJSON := func(method, path string, payload any) *http.Response {
@@ -93,7 +81,6 @@ func TestAPIForcedAuthAndStreamKeyConflict(t *testing.T) {
 			body = bytes.NewReader(b)
 		}
 		req, _ := http.NewRequest(method, ts.URL+path, body)
-		req.Header.Set("Authorization", "Bearer "+loginResp.Token)
 		req.Header.Set("Content-Type", "application/json")
 		r, err := http.DefaultClient.Do(req)
 		if err != nil {

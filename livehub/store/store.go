@@ -96,6 +96,7 @@ type Task struct {
 	StreamKeyMasked      string                 `json:"stream_key_masked"`
 	StreamKeyHash        string                 `json:"-"`
 	LoopEnabled          bool                   `json:"loop_enabled"`
+	MaxDurationSec       int                    `json:"max_duration_sec"`
 	CopyCodec            bool                   `json:"copy_codec"`
 	ReadNativeRate       bool                   `json:"read_native_rate"`
 	ExtraArgs            []string               `json:"extra_args"`
@@ -132,6 +133,7 @@ type TaskInput struct {
 	RTMPURL              string                 `json:"rtmp_url"`
 	StreamKey            string                 `json:"stream_key"`
 	LoopEnabled          bool                   `json:"loop_enabled"`
+	MaxDurationSec       int                    `json:"max_duration_sec"`
 	CopyCodec            bool                   `json:"copy_codec"`
 	ReadNativeRate       bool                   `json:"read_native_rate"`
 	ExtraArgs            []string               `json:"extra_args"`
@@ -312,6 +314,7 @@ func (s *Store) migrate() error {
 		{"douyin_auto_switch_back", "ALTER TABLE stream_tasks ADD COLUMN douyin_auto_switch_back INTEGER NOT NULL DEFAULT 1;"},
 		{"latest_record_path", "ALTER TABLE stream_tasks ADD COLUMN latest_record_path TEXT NOT NULL DEFAULT '';"},
 		{"ended_at", "ALTER TABLE stream_tasks ADD COLUMN ended_at TEXT;"},
+		{"max_duration_sec", "ALTER TABLE stream_tasks ADD COLUMN max_duration_sec INTEGER NOT NULL DEFAULT 0;"},
 	}
 	existingCols, err := s.tableColumns("stream_tasks")
 	if err != nil {
@@ -712,13 +715,13 @@ func (s *Store) CreateTask(ctx context.Context, in TaskInput) (Task, error) {
 		INSERT INTO stream_tasks(
 			id, name, node_id, source_type, source_path, rtmp_url,
 			stream_key_enc, stream_key_hash, stream_key_masked,
-			loop_enabled, copy_codec, read_native_rate, extra_args_json, auto_recover,
+			loop_enabled, max_duration_sec, copy_codec, read_native_rate, extra_args_json, auto_recover,
 			douyin_quality, douyin_record_enabled, douyin_offline_action, douyin_fallback_video, douyin_auto_switch_back,
 			desired_state, runtime_state, reconnect_count, last_error, created_at, updated_at
-		) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, '', ?, ?)
+		) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, '', ?, ?)
 	`, id, in.Name, in.NodeID, string(in.SourceType), in.SourcePath, in.RTMPURL,
 		keyEnc, keyHash, keyMasked,
-		boolToInt(in.LoopEnabled), boolToInt(in.CopyCodec), boolToInt(in.ReadNativeRate),
+		boolToInt(in.LoopEnabled), in.MaxDurationSec, boolToInt(in.CopyCodec), boolToInt(in.ReadNativeRate),
 		string(extraJSON), boolToInt(in.AutoRecover),
 		in.DouyinQuality, boolToInt(in.DouyinRecordEnabled), string(in.DouyinOfflineAction), in.DouyinFallbackVideo, boolToInt(in.DouyinAutoSwitchBack),
 		string(protocol.DesiredStateStopped), string(protocol.TaskStateIdle), nowStr, nowStr)
@@ -759,14 +762,14 @@ func (s *Store) UpdateTask(ctx context.Context, id string, in TaskInput) (Task, 
 		UPDATE stream_tasks SET
 			name = ?, node_id = ?, source_type = ?, source_path = ?, rtmp_url = ?,
 			stream_key_enc = ?, stream_key_hash = ?, stream_key_masked = ?,
-			loop_enabled = ?, copy_codec = ?, read_native_rate = ?, extra_args_json = ?,
+			loop_enabled = ?, max_duration_sec = ?, copy_codec = ?, read_native_rate = ?, extra_args_json = ?,
 			auto_recover = ?,
 			douyin_quality = ?, douyin_record_enabled = ?, douyin_offline_action = ?, douyin_fallback_video = ?, douyin_auto_switch_back = ?,
 			updated_at = ?
 		WHERE id = ?
 	`, in.Name, in.NodeID, string(in.SourceType), in.SourcePath, in.RTMPURL,
 		keyEnc, keyHash, keyMasked,
-		boolToInt(in.LoopEnabled), boolToInt(in.CopyCodec), boolToInt(in.ReadNativeRate),
+		boolToInt(in.LoopEnabled), in.MaxDurationSec, boolToInt(in.CopyCodec), boolToInt(in.ReadNativeRate),
 		string(extraJSON), boolToInt(in.AutoRecover),
 		in.DouyinQuality, boolToInt(in.DouyinRecordEnabled), string(in.DouyinOfflineAction), in.DouyinFallbackVideo, boolToInt(in.DouyinAutoSwitchBack),
 		nowStr, id)
@@ -1042,7 +1045,7 @@ const taskSelectCols = `
 	t.id, t.name, t.node_id, COALESCE(n.name, ''),
 	t.source_type, t.source_path, t.rtmp_url,
 	t.stream_key_enc, t.stream_key_hash, t.stream_key_masked,
-	t.loop_enabled, t.copy_codec, t.read_native_rate, t.extra_args_json, t.auto_recover,
+	t.loop_enabled, t.max_duration_sec, t.copy_codec, t.read_native_rate, t.extra_args_json, t.auto_recover,
 	t.douyin_quality, t.douyin_record_enabled, t.douyin_offline_action, t.douyin_fallback_video, t.douyin_auto_switch_back, t.latest_record_path,
 	t.desired_state, t.runtime_state, t.reconnect_count, t.last_error,
 	t.started_at, t.ended_at, t.last_state_at, t.created_at, t.updated_at
@@ -1109,7 +1112,7 @@ func (s *Store) scanTaskSecret(sc scanner, decryptKey bool) (TaskSecret, error) 
 		&out.ID, &out.Name, &out.NodeID, &out.NodeName,
 		&sourceType, &out.SourcePath, &out.RTMPURL,
 		&keyEnc, &out.StreamKeyHash, &out.StreamKeyMasked,
-		&loopInt, &copyInt, &readNativeInt, &extraJSON, &recoverInt,
+		&loopInt, &out.MaxDurationSec, &copyInt, &readNativeInt, &extraJSON, &recoverInt,
 		&out.DouyinQuality, &dyRecInt, &offlineAction, &out.DouyinFallbackVideo, &dySwitchInt, &out.LatestRecordPath,
 		&desired, &runtimeState, &out.ReconnectCount, &out.LastError,
 		&startedAt, &endedAt, &lastStateAt, &createdStr, &updatedStr,
@@ -1195,6 +1198,12 @@ func normalizeTaskInput(in TaskInput) TaskInput {
 	in.DouyinQuality = douyin.NormalizeQuality(in.DouyinQuality)
 	in.DouyinOfflineAction = protocol.NormalizeOfflineAction(in.DouyinOfflineAction)
 	in.DouyinFallbackVideo = strings.TrimSpace(in.DouyinFallbackVideo)
+	// 仅在启用循环播放（本地/播放列表勾选循环，或抖音选择下播循环垫播）时保留最大播放时长。
+	supportsMaxDuration := ((in.SourceType == protocol.SourceTypeLocalFile || in.SourceType == protocol.SourceTypePlaylist) && in.LoopEnabled) ||
+		(in.SourceType == protocol.SourceTypeDouyin && (in.DouyinOfflineAction == protocol.OfflineActionReplay || in.DouyinOfflineAction == protocol.OfflineActionVideo))
+	if !supportsMaxDuration || in.MaxDurationSec < 0 {
+		in.MaxDurationSec = 0
+	}
 	if in.ExtraArgs == nil {
 		in.ExtraArgs = []string{}
 	}

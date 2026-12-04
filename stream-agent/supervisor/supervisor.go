@@ -2,6 +2,7 @@ package supervisor
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
@@ -147,14 +148,24 @@ func (s *TaskSupervisor) Start(spec protocol.TaskSpec) (protocol.TaskStatus, err
 		}
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
+	baseCtx, baseCancel := context.WithCancel(context.Background())
+	runCtx := baseCtx
+	var deadlineCancel context.CancelFunc
+	if spec.MaxDurationSec > 0 {
+		runCtx, deadlineCancel = context.WithTimeout(baseCtx, time.Duration(spec.MaxDurationSec)*time.Second)
+	}
 	done := make(chan struct{})
 
 	s.mu.Lock()
 	s.spec = spec
 	s.manualStop = false
 	s.running = true
-	s.loopCancel = cancel
+	s.loopCancel = func() {
+		if deadlineCancel != nil {
+			deadlineCancel()
+		}
+		baseCancel()
+	}
 	s.loopDone = done
 	s.status = protocol.TaskStatus{
 		TaskID:           spec.TaskID,
@@ -166,9 +177,19 @@ func (s *TaskSupervisor) Start(spec protocol.TaskSpec) (protocol.TaskStatus, err
 	s.mu.Unlock()
 
 	if spec.SourceType == protocol.SourceTypeDouyin {
-		go s.runDouyinLoop(ctx, done, spec)
+		go func() {
+			if deadlineCancel != nil {
+				defer deadlineCancel()
+			}
+			s.runDouyinLoop(runCtx, done, spec)
+		}()
 	} else {
-		go s.runLoop(ctx, done, spec)
+		go func() {
+			if deadlineCancel != nil {
+				defer deadlineCancel()
+			}
+			s.runLoop(runCtx, done, spec)
+		}()
 	}
 	return st, nil
 }
@@ -229,19 +250,7 @@ func (s *TaskSupervisor) snapshotLocked() protocol.TaskStatus {
 func (s *TaskSupervisor) runLoop(ctx context.Context, done chan struct{}, spec protocol.TaskSpec) {
 	defer func() {
 		s.mu.Lock()
-		s.running = false
-		s.activeProc = nil
-		s.loopCancel = nil
-		if s.manualStop {
-			s.status.State = protocol.TaskStateIdle
-			s.status.PID = 0
-			s.status.BitrateKbps = 0
-			s.status.FPS = 0
-			s.status.Speed = ""
-			s.status.UptimeSec = 0
-			s.status.StartedAt = nil
-			s.status.UpdatedAt = time.Now()
-		}
+		s.finishLoopLocked(ctx, spec)
 		s.mu.Unlock()
 		close(done)
 	}()
@@ -513,4 +522,52 @@ func (s *TaskSupervisor) isManualStop() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.manualStop
+}
+
+// finishLoopLocked 在任务主循环结束时统一收尾（区分手动停止与最大时长到期自动下播）。
+func (s *TaskSupervisor) finishLoopLocked(ctx context.Context, spec protocol.TaskSpec) {
+	s.running = false
+	s.activeProc = nil
+	s.loopCancel = nil
+	if s.manualStop {
+		s.status.State = protocol.TaskStateIdle
+		s.status.Mode = ""
+		s.status.PID = 0
+		s.status.BitrateKbps = 0
+		s.status.FPS = 0
+		s.status.Speed = ""
+		s.status.UptimeSec = 0
+		s.status.StartedAt = nil
+		s.status.UpdatedAt = time.Now()
+		return
+	}
+	if spec.MaxDurationSec > 0 && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		reason := fmt.Sprintf("已达到设定的最大播放时长（%s），自动停止推流下播", formatMaxDurationCN(spec.MaxDurationSec))
+		s.logger.Info("task reached max duration, stopping cleanly", "max_duration_sec", spec.MaxDurationSec)
+		s.status.State = protocol.TaskStateIdle
+		s.status.Mode = "max_duration_stopped"
+		s.status.PID = 0
+		s.status.BitrateKbps = 0
+		s.status.FPS = 0
+		s.status.Speed = ""
+		s.status.UptimeSec = 0
+		s.status.StartedAt = nil
+		s.status.LastError = reason
+		s.status.UpdatedAt = time.Now()
+	}
+}
+
+func formatMaxDurationCN(sec int) string {
+	if sec < 60 {
+		return fmt.Sprintf("%d秒", sec)
+	}
+	h := sec / 3600
+	m := (sec % 3600) / 60
+	if h > 0 && m > 0 {
+		return fmt.Sprintf("%d小时%d分钟", h, m)
+	}
+	if h > 0 {
+		return fmt.Sprintf("%d小时", h)
+	}
+	return fmt.Sprintf("%d分钟", m)
 }

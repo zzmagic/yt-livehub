@@ -71,6 +71,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/nodes/{id}/check-file", s.requireAuth(s.handleCheckNodeFile))
 	s.mux.HandleFunc("POST /api/v1/nodes/{id}/douyin/probe", s.requireAuth(s.handleProbeNodeDouyin))
 	s.mux.HandleFunc("GET /api/v1/nodes/{id}/videos", s.requireAuth(s.handleListNodeVideos))
+	s.mux.HandleFunc("GET /api/v1/nodes/{id}/videos/{filename}/thumbnails", s.requireAuth(s.handleNodeVideoThumbnails))
 	s.mux.HandleFunc("PUT /api/v1/nodes/{id}/videos/upload", s.requireAuth(s.handleUploadNodeVideo))
 	s.mux.HandleFunc("POST /api/v1/nodes/{id}/videos/download", s.requireAuth(s.handleDownloadNodeVideo))
 	s.mux.HandleFunc("POST /api/v1/nodes/{id}/videos/transfers/{tid}/cancel", s.requireAuth(s.handleCancelVideoTransfer))
@@ -100,13 +101,18 @@ func (s *Server) routes() {
 
 func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if _, ok := s.auth.Validate(r); !ok {
-			writeJSON(w, http.StatusUnauthorized, protocol.ErrorResponse{
-				Error: "unauthorized: please login first",
-				Code:  "UNAUTHORIZED",
-			})
-			return
-		}
+		// 本地工具默认免密直接放行；如需恢复强制密码鉴权，取消下方注释并在 livehub/main.go 恢复 AuthManager 初始化。
+		/*
+			if s.auth != nil {
+				if _, ok := s.auth.Validate(r); !ok {
+					writeJSON(w, http.StatusUnauthorized, protocol.ErrorResponse{
+						Error: "unauthorized: please login first",
+						Code:  "UNAUTHORIZED",
+					})
+					return
+				}
+			}
+		*/
 		next(w, r)
 	}
 }
@@ -140,6 +146,13 @@ func (r *statusRecorder) WriteHeader(code int) {
 }
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	if s.auth == nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":      true,
+			"version": protocol.HubVersion,
+		})
+		return
+	}
 	var req struct {
 		Password string `json:"password"`
 	}
@@ -168,8 +181,10 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
-	if tok, ok := s.auth.Validate(r); ok {
-		s.auth.Logout(tok)
+	if s.auth != nil {
+		if tok, ok := s.auth.Validate(r); ok {
+			s.auth.Logout(tok)
+		}
 	}
 	http.SetCookie(w, &http.Cookie{
 		Name:     sessionCookieName,
@@ -368,6 +383,26 @@ func (s *Server) handleProbeNodeDouyin(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleListNodeVideos(w http.ResponseWriter, r *http.Request) {
 	resp, err := s.svc.ListNodeVideos(r.Context(), r.PathValue("id"))
 	if err != nil {
+		writeJSON(w, http.StatusBadGateway, protocol.ErrorResponse{Error: err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleNodeVideoThumbnails(w http.ResponseWriter, r *http.Request) {
+	q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("refresh")))
+	forceRefresh := q == "1" || q == "true"
+	resp, err := s.svc.CaptureNodeVideoThumbnails(r.Context(), r.PathValue("id"), r.PathValue("filename"), forceRefresh)
+	if err != nil {
+		var vErr *service.ValidationError
+		if errors.As(err, &vErr) {
+			writeJSON(w, http.StatusBadRequest, protocol.ErrorResponse{Error: vErr.Message})
+			return
+		}
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, err)
+			return
+		}
 		writeJSON(w, http.StatusBadGateway, protocol.ErrorResponse{Error: err.Error()})
 		return
 	}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net/url"
 	"path"
 	"path/filepath"
@@ -36,6 +37,20 @@ type DiskUsage struct {
 	UsedBytes   int64   `json:"used_bytes"`
 	AvailBytes  int64   `json:"avail_bytes"`
 	UsedPercent float64 `json:"used_percent"`
+}
+
+// VideoThumbnail 表示从目标 VPS 视频中抽取的单张预览截图。
+type VideoThumbnail struct {
+	TimestampSec float64 `json:"timestamp_sec"`
+	DataURL      string  `json:"data_url"`
+}
+
+// VideoPreview 表示单个 VPS 视频的时长与随机预览截图集合。
+type VideoPreview struct {
+	Filename    string           `json:"filename"`
+	DurationSec float64          `json:"duration_sec"`
+	Thumbnails  []VideoThumbnail `json:"thumbnails"`
+	Cached      bool             `json:"cached,omitempty"`
 }
 
 // TransferProgress 汇报实时上传/下载字节与速率进度。
@@ -472,4 +487,154 @@ func statRemoteSize(ctx context.Context, client *gossh.Client, remotePath string
 		return 0
 	}
 	return v
+}
+
+// CaptureVideoThumbnails 通过单次 SSH 调用目标 VPS 的 ffmpeg 抽取指定数量的随机区间关键帧截图（零落盘）。
+func (p *Pool) CaptureVideoThumbnails(ctx context.Context, node store.NodeSecrets, filename string, count int) (VideoPreview, error) {
+	clean, err := SanitizeVideoFilename(filename)
+	if err != nil {
+		return VideoPreview{}, err
+	}
+	if count <= 0 {
+		count = 4
+	}
+	if count > 8 {
+		count = 8
+	}
+
+	client, err := p.GetClient(ctx, node)
+	if err != nil {
+		return VideoPreview{}, err
+	}
+
+	ratios := randomPreviewRatios(count)
+	ratioStrs := make([]string, len(ratios))
+	for i, r := range ratios {
+		ratioStrs[i] = fmt.Sprintf("%.4f", r)
+	}
+
+	remotePath := path.Join(RemoteVideosDir, clean)
+	fileEsc := shellSingleQuote(remotePath)
+	ffDefaultEsc := shellSingleQuote(RemoteFFmpegBin)
+	ratiosArg := strings.Join(ratioStrs, " ")
+
+	script := fmt.Sprintf(`FILE=%s
+if [ ! -f "$FILE" ]; then
+  echo "video file not found" >&2
+  exit 1
+fi
+if [ -x %s ]; then
+  FF=%s
+elif command -v ffmpeg >/dev/null 2>&1; then
+  FF=$(command -v ffmpeg)
+else
+  echo "ffmpeg not found on VPS (please deploy node first)" >&2
+  exit 1
+fi
+DUR=$("$FF" -hide_banner -i "$FILE" 2>&1 | awk '/Duration:/ {
+  for (i=1; i<=NF; i++) {
+    if ($i == "Duration:") {
+      d = $(i+1); gsub(/,/, "", d);
+      n = split(d, a, ":");
+      if (n == 3) { printf "%%.2f", a[1]*3600 + a[2]*60 + a[3]; exit }
+    }
+  }
+}')
+[ -z "$DUR" ] && DUR=0
+printf '__DURATION__\t%%s\n' "$DUR"
+TS_LIST=$(awk -v dur="$DUR" -v ratios="%s" 'BEGIN {
+  if (dur <= 1.0) { print "0"; exit }
+  n = split(ratios, r, " ");
+  prev = -1;
+  for (i=1; i<=n; i++) {
+    t = int(dur * r[i]);
+    if (t < 0) t = 0;
+    if (t >= dur) t = int(dur - 0.5);
+    if (t < 0) t = 0;
+    if (t == prev) continue;
+    print t;
+    prev = t;
+  }
+}')
+GOT=0
+for TS in $TS_LIST; do
+  B64=$("$FF" -hide_banner -loglevel error -ss "$TS" -i "$FILE" -frames:v 1 -vf "scale=480:-2" -q:v 6 -f image2pipe -vcodec mjpeg - 2>/dev/null | base64 | tr -d '\r\n')
+  if [ -n "$B64" ]; then
+    printf '__THUMB__\t%%s\t%%s\n' "$TS" "$B64"
+    GOT=$((GOT+1))
+  fi
+done
+if [ "$GOT" -eq 0 ]; then
+  B64=$("$FF" -hide_banner -loglevel error -i "$FILE" -frames:v 1 -vf "scale=480:-2" -q:v 6 -f image2pipe -vcodec mjpeg - 2>/dev/null | base64 | tr -d '\r\n')
+  if [ -n "$B64" ]; then
+    printf '__THUMB__\t0\t%%s\n' "$B64"
+  fi
+fi
+`, fileEsc, ffDefaultEsc, ffDefaultEsc, ratiosArg)
+
+	stdout, stderr, err := RunCommand(ctx, client, script)
+	if err != nil {
+		msg := strings.TrimSpace(stderr)
+		if msg != "" {
+			return VideoPreview{}, fmt.Errorf("capture thumbnails failed: %s", msg)
+		}
+		return VideoPreview{}, fmt.Errorf("capture thumbnails failed: %w", err)
+	}
+
+	preview := parseVideoPreviewOutput(clean, stdout)
+	if len(preview.Thumbnails) == 0 {
+		return preview, errors.New("无法从该文件提取视频画面（可能不是有效视频文件或编码不支持）")
+	}
+	return preview, nil
+}
+
+// randomPreviewRatios 在 [0.05, 0.95] 区间内均分 count 段，每段取一个随机采样比例。
+func randomPreviewRatios(count int) []float64 {
+	if count <= 0 {
+		count = 4
+	}
+	const minR, maxR = 0.05, 0.95
+	step := (maxR - minR) / float64(count)
+	out := make([]float64, count)
+	for i := 0; i < count; i++ {
+		lo := minR + float64(i)*step
+		out[i] = lo + rand.Float64()*step
+	}
+	return out
+}
+
+func parseVideoPreviewOutput(filename, stdout string) VideoPreview {
+	preview := VideoPreview{
+		Filename:   filename,
+		Thumbnails: make([]VideoThumbnail, 0, 4),
+	}
+	for _, line := range strings.Split(stdout, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "__DURATION__\t") {
+			raw := strings.TrimPrefix(line, "__DURATION__\t")
+			if dur, err := strconv.ParseFloat(strings.TrimSpace(raw), 64); err == nil && dur >= 0 {
+				preview.DurationSec = dur
+			}
+			continue
+		}
+		if strings.HasPrefix(line, "__THUMB__\t") {
+			parts := strings.SplitN(line, "\t", 3)
+			if len(parts) != 3 {
+				continue
+			}
+			ts, _ := strconv.ParseFloat(strings.TrimSpace(parts[1]), 64)
+			b64 := strings.TrimSpace(parts[2])
+			if b64 == "" {
+				continue
+			}
+			preview.Thumbnails = append(preview.Thumbnails, VideoThumbnail{
+				TimestampSec: ts,
+				DataURL:      "data:image/jpeg;base64," + b64,
+			})
+		}
+	}
+	return preview
 }

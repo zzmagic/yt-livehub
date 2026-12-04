@@ -4,7 +4,7 @@ package protocol
 var HubVersion = "v0.1.0"
 
 // AgentVersion 是 VPS 执行端 stream-agent 的独立内部版本号，仅用于 stream-agent，不与控制端共用。
-var AgentVersion = "v0.3.0"
+var AgentVersion = "v0.3.1"
 
 // DefaultYouTubeRTMPURL 默认的 YouTube 主推流地址。
 const DefaultYouTubeRTMPURL = "rtmp://a.rtmp.youtube.com/live2"

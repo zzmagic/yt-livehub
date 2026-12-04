@@ -25,20 +25,7 @@ type DouyinParser interface {
 func (s *TaskSupervisor) runDouyinLoop(ctx context.Context, done chan struct{}, spec protocol.TaskSpec) {
 	defer func() {
 		s.mu.Lock()
-		s.running = false
-		s.activeProc = nil
-		s.loopCancel = nil
-		if s.manualStop {
-			s.status.State = protocol.TaskStateIdle
-			s.status.Mode = ""
-			s.status.PID = 0
-			s.status.BitrateKbps = 0
-			s.status.FPS = 0
-			s.status.Speed = ""
-			s.status.UptimeSec = 0
-			s.status.StartedAt = nil
-			s.status.UpdatedAt = time.Now()
-		}
+		s.finishLoopLocked(ctx, spec)
 		s.mu.Unlock()
 		close(done)
 	}()

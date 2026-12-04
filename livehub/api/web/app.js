@@ -12,6 +12,7 @@
     selectedVideoNode: '',
     revealedKeys: {},
     activeXHRs: {},
+    previewTarget: null,
     videoPollTimer: null,
     timer: null,
   };
@@ -114,10 +115,12 @@
     const text = await res.text();
     let data = null;
     try { data = text ? JSON.parse(text) : null; } catch { data = { error: text }; }
+    /* 本地免密模式已注释 401 跳登录拦截
     if (res.status === 401 && path !== '/api/v1/auth/login') {
       showLogin();
       throw new Error('请重新登录');
     }
+    */
     if (!res.ok) {
       const err = new Error(data?.error || `HTTP ${res.status}`);
       err.status = res.status;
@@ -128,6 +131,7 @@
     return data;
   }
 
+  /* 本地免密模式已注释登录页切换
   function showLogin() {
     stopAutoRefresh();
     $('app-view').classList.add('hidden');
@@ -135,9 +139,11 @@
     $('login-view').classList.remove('hidden');
     $('login-password').focus();
   }
+  */
 
   function showApp(version) {
-    $('login-view').classList.add('hidden');
+    const loginView = $('login-view');
+    if (loginView) loginView.classList.add('hidden');
     $('app-view').classList.remove('hidden');
     $('app-view').classList.add('flex');
     if (version) $('app-version').textContent = version;
@@ -436,14 +442,20 @@
       const isRunning = !isCompleted && (t.desired_state === 'running' || ['starting', 'streaming', 'reconnecting', 'waiting', 'fallback'].includes(t.runtime_state));
 
       let rate;
+      const totalElapsedSec = (isRunning && t.started_at)
+        ? Math.max(0, Math.floor((Date.now() - new Date(t.started_at).getTime()) / 1000))
+        : (t.uptime_sec || 0);
+      const uptimeDisplay = t.max_duration_sec > 0 && isRunning
+        ? `${fmtUptime(totalElapsedSec)} / ${fmtMaxDuration(t.max_duration_sec)}`
+        : fmtUptime(t.uptime_sec);
       if (isCompleted) {
         rate = t.ended_at
           ? `<div class="text-[11px] text-neutral-500">结束于</div><div class="text-[11px] text-neutral-400">${fmtTime(t.ended_at)}</div>`
           : `<span class="text-neutral-400">已归档</span>`;
       } else if (t.bitrate_kbps > 0) {
-        rate = `<div>${t.bitrate_kbps.toFixed(0)} kbps ${t.fps ? '· ' + t.fps.toFixed(0) + 'fps' : ''}</div><div class="text-[11px] text-neutral-400">${fmtUptime(t.uptime_sec)}</div>`;
+        rate = `<div>${t.bitrate_kbps.toFixed(0)} kbps ${t.fps ? '· ' + t.fps.toFixed(0) + 'fps' : ''}</div><div class="text-[11px] text-neutral-400">${uptimeDisplay}</div>`;
       } else {
-        rate = `<span class="text-neutral-400">${t.uptime_sec > 0 ? fmtUptime(t.uptime_sec) : '-'}</span>`;
+        rate = `<span class="text-neutral-400">${(totalElapsedSec > 0 || t.uptime_sec > 0) ? uptimeDisplay : '-'}</span>`;
       }
 
       const revealed = state.revealedKeys[t.id];
@@ -456,14 +468,20 @@
           </div>`
         : `<span class="inline-flex rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-700">未填推流码</span>`;
 
+      const maxDurTag = t.max_duration_sec > 0 ? `上限 ${fmtMaxDuration(t.max_duration_sec)}` : '';
       const metaLine = t.source_type === 'douyin'
         ? [
             t.anchor_name ? `主播 ${t.anchor_name}` : '',
             t.douyin_quality || 'ORIGIN',
             t.douyin_record_enabled ? '1h 录播' : '',
             t.douyin_offline_action === 'replay' ? '下播播录播' : (t.douyin_offline_action === 'video' ? '下播播指定视频' : '下播停止'),
+            maxDurTag,
           ].filter(Boolean).join(' · ')
-        : `${t.copy_codec ? '-c copy' : '转码'}${t.loop_enabled ? ' · 循环播放' : ''}`;
+        : [
+            t.copy_codec ? '-c copy' : '转码',
+            t.loop_enabled ? '循环播放' : '',
+            maxDurTag,
+          ].filter(Boolean).join(' · ');
 
       const recordHint = t.latest_record_path
         ? `<div class="mt-0.5 max-w-[240px] truncate font-mono text-[11px] text-neutral-400" title="最新录播: ${esc(t.latest_record_path)}">录播: ${esc(t.latest_record_path.split('/').pop())}</div>`
@@ -703,21 +721,29 @@
       tb.innerHTML = `<tr><td colspan="5" class="px-6 py-12 text-center text-xs text-neutral-400">该 VPS 的 /opt/yt-livehub/videos/ 目录下暂无视频，可在上方本地上传或 URL 直下</td></tr>`;
       return;
     }
-    tb.innerHTML = state.videos.map((f) => `
+    tb.innerHTML = state.videos.map((f) => {
+      const canPreview = !/\.txt$/i.test(f.name || '');
+      return `
       <tr class="transition hover:bg-neutral-50/70">
-        <td class="px-5 py-3.5 align-middle font-medium text-neutral-900">${esc(f.name)}</td>
-        <td class="px-4 py-3.5 align-middle font-mono text-xs text-neutral-500">${esc(f.path)}</td>
+        <td class="px-5 py-3.5 align-middle font-medium text-neutral-900">
+          <div class="max-w-[220px] truncate" title="${esc(f.name)}">${esc(f.name)}</div>
+        </td>
+        <td class="px-4 py-3.5 align-middle font-mono text-xs text-neutral-500">
+          <div class="max-w-[240px] truncate" title="${esc(f.path)}">${esc(f.path)}</div>
+        </td>
         <td class="px-4 py-3.5 align-middle font-mono text-xs text-neutral-700 whitespace-nowrap">${fmtBytes(f.size_bytes)}</td>
         <td class="px-4 py-3.5 align-middle font-mono text-xs text-neutral-500 whitespace-nowrap">${fmtTime(f.mod_time)}</td>
-        <td class="px-5 py-3.5 align-middle text-right">
-          <div class="inline-flex flex-wrap justify-end gap-1.5">
-            <button type="button" class="rounded-lg bg-neutral-900 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-neutral-800" onclick="app.createTaskFromVideo('${esc(f.name)}', '${esc(f.path)}')">去建推流</button>
-            <button type="button" class="rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-xs font-medium text-neutral-700 hover:bg-neutral-50" onclick="app.checkVideoCodec('${esc(f.path)}')">编码检测</button>
-            <button type="button" class="rounded-lg border border-red-200 bg-red-50/70 px-2.5 py-1.5 text-xs font-medium text-red-600 hover:bg-red-100/70" onclick="app.deleteVideo('${esc(f.name)}')">删除</button>
+        <td class="px-5 py-3.5 align-middle text-right whitespace-nowrap">
+          <div class="inline-flex flex-nowrap items-center justify-end gap-1.5">
+            <button type="button" class="shrink-0 whitespace-nowrap rounded-lg bg-neutral-900 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-neutral-800" onclick="app.createTaskFromVideo('${esc(f.name)}', '${esc(f.path)}')">去建推流</button>
+            ${canPreview ? `<button type="button" class="shrink-0 whitespace-nowrap rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-xs font-medium text-neutral-700 hover:bg-neutral-50" onclick="app.previewVideo('${esc(f.name)}', ${Number(f.size_bytes) || 0})">预览</button>` : ''}
+            <button type="button" class="shrink-0 whitespace-nowrap rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-xs font-medium text-neutral-700 hover:bg-neutral-50" onclick="app.checkVideoCodec('${esc(f.path)}')">编码检测</button>
+            <button type="button" class="shrink-0 whitespace-nowrap rounded-lg border border-red-200 bg-red-50/70 px-2.5 py-1.5 text-xs font-medium text-red-600 hover:bg-red-100/70" onclick="app.deleteVideo('${esc(f.name)}')">删除</button>
           </div>
         </td>
       </tr>
-    `).join('');
+    `;
+    }).join('');
   }
 
   async function loadTaskVideoPicker(nodeID) {
@@ -757,9 +783,62 @@
     });
   }
 
+  function fmtMaxDuration(sec) {
+    const s = Math.max(0, Math.floor(Number(sec) || 0));
+    if (!s) return '不限';
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    if (h > 0 && m > 0) return `${h}h${m}m`;
+    if (h > 0) return `${h}h`;
+    if (m > 0) return `${m}m`;
+    return `${s}s`;
+  }
+
+  function syncMaxDurationUI() {
+    const st = $('task-source-type').value;
+    const isDouyin = st === 'douyin';
+    const dyOffline = $('task-douyin-offline').value;
+    const enabled = ((st === 'local_file' || st === 'playlist') && $('task-loop').checked) ||
+      (isDouyin && (dyOffline === 'replay' || dyOffline === 'video'));
+    const wrap = $('wrap-max-duration');
+    if (wrap) wrap.classList.toggle('hidden', !enabled);
+    const hint = $('task-max-duration-hint');
+    if (hint) {
+      hint.textContent = isDouyin
+        ? '按整场直播总时长计算（从点击启动起，含抖音直播与下播循环垫播），到时自动停止下播并归档；留空或填 0 为不限。'
+        : '从任务启动起累计计算，到时自动停止推流下播并归档（留空或填 0 表示不限制）。';
+    }
+  }
+
+  function fillMaxDurationInputs(sec) {
+    const s = Math.max(0, Math.floor(Number(sec) || 0));
+    if (!s) {
+      $('task-max-duration-val').value = '';
+      $('task-max-duration-unit').value = 'hours';
+      return;
+    }
+    if (s % 3600 === 0) {
+      $('task-max-duration-val').value = String(s / 3600);
+      $('task-max-duration-unit').value = 'hours';
+    } else {
+      $('task-max-duration-val').value = String(Math.max(1, Math.round(s / 60)));
+      $('task-max-duration-unit').value = 'minutes';
+    }
+  }
+
+  function readMaxDurationSec() {
+    const wrap = $('wrap-max-duration');
+    if (!wrap || wrap.classList.contains('hidden')) return 0;
+    const raw = parseInt($('task-max-duration-val').value, 10);
+    if (!raw || raw <= 0) return 0;
+    const unit = $('task-max-duration-unit').value;
+    return unit === 'minutes' ? raw * 60 : raw * 3600;
+  }
+
   function syncDouyinOfflineUI() {
     const act = $('task-douyin-offline').value;
     $('douyin-fallback-video-wrap').classList.toggle('hidden', act !== 'video');
+    syncMaxDurationUI();
   }
 
   function setTaskSourceType(st) {
@@ -796,6 +875,7 @@
       lbl.innerHTML = 'VPS 视频文件路径 <span class="text-red-500">*</span>';
       $('task-source-path').placeholder = '/opt/yt-livehub/videos/loop.mp4';
     }
+    syncMaxDurationUI();
   }
 
   // 全局挂载操作方法
@@ -953,6 +1033,7 @@
         $('task-douyin-fallback-video').value = t.douyin_fallback_video || '';
         $('task-douyin-record').checked = t.douyin_record_enabled !== false;
         $('task-douyin-switch-back').checked = t.douyin_auto_switch_back !== false;
+        fillMaxDurationInputs(t.max_duration_sec || 0);
         $('task-key-hint').textContent = t.has_stream_key ? `（留空保持 ${t.stream_key_masked} 不变）` : '（尚未填写，启动前必填）';
         setTaskSourceType(t.source_type || 'local_file');
       } else {
@@ -967,6 +1048,7 @@
         $('task-douyin-fallback-video').value = '';
         $('task-douyin-record').checked = true;
         $('task-douyin-switch-back').checked = true;
+        fillMaxDurationInputs(0);
         $('task-key-hint').textContent = '（可先留空占位，启动前补填）';
         const online = state.nodes.find((n) => n.status === 'online');
         if (online) sel.value = online.id;
@@ -999,6 +1081,7 @@
       $('task-douyin-fallback-video').value = t.douyin_fallback_video || '';
       $('task-douyin-record').checked = t.douyin_record_enabled !== false;
       $('task-douyin-switch-back').checked = t.douyin_auto_switch_back !== false;
+      fillMaxDurationInputs(t.max_duration_sec || 0);
       setTaskSourceType(t.source_type || 'local_file');
       loadTaskVideoPicker(t.node_id);
     },
@@ -1053,6 +1136,60 @@
       }
     },
 
+    async previewVideo(filename, sizeBytes = 0) {
+      const nodeID = state.selectedVideoNode;
+      if (!nodeID) return;
+      state.previewTarget = { nodeID, filename, sizeBytes };
+      $('video-preview-title').textContent = filename;
+      openDialog('video-preview-dialog');
+      await app.reloadVideoPreview(false);
+    },
+
+    async reloadVideoPreview(forceRefresh = false) {
+      const target = state.previewTarget;
+      if (!target) return;
+      const statusEl = $('video-preview-status');
+      const gridEl = $('video-preview-grid');
+      const subEl = $('video-preview-sub');
+      const reshuffleBtn = $('btn-preview-reshuffle');
+
+      subEl.textContent = `${target.sizeBytes ? fmtBytes(target.sizeBytes) + ' · ' : ''}${forceRefresh ? '正在重新抽取随机截图...' : '正在加载视频截图...'}`;
+      statusEl.textContent = forceRefresh ? '正在通过 SSH 调用 VPS 端 FFmpeg 重新抽取随机截图...' : '正在加载截图（首次预览将从 VPS 抽取并自动缓存）...';
+      statusEl.className = 'rounded-xl border border-neutral-200 bg-neutral-50 px-4 py-10 text-center text-xs text-neutral-500';
+      statusEl.classList.remove('hidden');
+      gridEl.classList.add('hidden');
+      gridEl.innerHTML = '';
+      if (reshuffleBtn) reshuffleBtn.disabled = true;
+
+      try {
+        const qs = forceRefresh ? '?refresh=1' : '';
+        const res = await api(`/api/v1/nodes/${encodeURIComponent(target.nodeID)}/videos/${encodeURIComponent(target.filename)}/thumbnails${qs}`);
+        if (!state.previewTarget || state.previewTarget.filename !== target.filename) return;
+        const thumbs = res.thumbnails || [];
+        const durText = res.duration_sec > 0 ? `总时长 ${fmtUptime(Math.round(res.duration_sec))}` : '未知时长';
+        const cacheTag = res.cached ? ' · 已缓存' : ' · 已保存缓存';
+        subEl.textContent = `${durText}${target.sizeBytes ? ' · ' + fmtBytes(target.sizeBytes) : ''} · ${thumbs.length} 帧${cacheTag}`;
+        statusEl.classList.add('hidden');
+        gridEl.innerHTML = thumbs.map((th, idx) => `
+          <div class="overflow-hidden rounded-xl border border-neutral-200/90 bg-neutral-900">
+            <div class="relative aspect-video w-full bg-neutral-900">
+              <img src="${th.data_url}" alt="截图 ${idx + 1}" class="h-full w-full object-contain">
+              <span class="absolute right-2 bottom-2 rounded-md bg-neutral-900/80 px-2 py-0.5 font-mono text-[11px] font-medium text-white">${fmtUptime(Math.round(th.timestamp_sec || 0))}</span>
+            </div>
+          </div>
+        `).join('');
+        gridEl.classList.remove('hidden');
+      } catch (e) {
+        if (!state.previewTarget || state.previewTarget.filename !== target.filename) return;
+        subEl.textContent = target.sizeBytes ? fmtBytes(target.sizeBytes) : '预览失败';
+        statusEl.textContent = `抽取截图失败：${e.message}`;
+        statusEl.className = 'rounded-xl border border-red-200 bg-red-50 px-4 py-8 text-center text-xs text-red-700';
+        statusEl.classList.remove('hidden');
+      } finally {
+        if (reshuffleBtn) reshuffleBtn.disabled = false;
+      }
+    },
+
     async deleteVideo(filename) {
       const nodeID = state.selectedVideoNode;
       if (!nodeID) return;
@@ -1062,13 +1199,15 @@
         confirmText: '永久删除',
         tone: 'danger',
       });
-      if (!ok) return;
+      if (!ok) return false;
       try {
         await api(`/api/v1/nodes/${nodeID}/videos/${encodeURIComponent(filename)}`, { method: 'DELETE' });
         toast(`已删除 ${filename}`);
         refreshVideos();
+        return true;
       } catch (e) {
         toast(`删除失败：${e.message}`, 'err');
+        return false;
       }
     },
 
@@ -1172,6 +1311,7 @@
     renderTasks();
   });
 
+  /* 本地免密模式已注释登录表单与退出按钮事件绑定
   $('login-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     $('login-error').classList.add('hidden');
@@ -1191,6 +1331,26 @@
   $('logout-btn').addEventListener('click', async () => {
     try { await api('/api/v1/auth/logout', { method: 'POST' }); } catch {}
     showLogin();
+  });
+  */
+
+  $('task-loop').addEventListener('change', syncMaxDurationUI);
+  document.querySelectorAll('.max-dur-preset').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const h = parseInt(btn.dataset.maxDurHours, 10) || 0;
+      $('task-max-duration-val').value = h > 0 ? String(h) : '';
+      $('task-max-duration-unit').value = 'hours';
+    });
+  });
+
+  $('btn-preview-reshuffle').addEventListener('click', () => app.reloadVideoPreview(true));
+  $('btn-preview-delete').addEventListener('click', async () => {
+    if (!state.previewTarget) return;
+    const deleted = await app.deleteVideo(state.previewTarget.filename);
+    if (deleted) {
+      closeDialog('video-preview-dialog');
+      state.previewTarget = null;
+    }
   });
 
   $('refresh-btn').addEventListener('click', refreshAll);
@@ -1478,6 +1638,7 @@
       rtmp_url: $('task-rtmp-url').value.trim(),
       stream_key: $('task-stream-key').value.trim(),
       loop_enabled: $('task-loop').checked,
+      max_duration_sec: readMaxDurationSec(),
       copy_codec: $('task-copy').checked,
       read_native_rate: $('task-read-native').checked,
       auto_recover: $('task-auto-recover').checked,
@@ -1505,8 +1666,8 @@
     }
   });
 
-  // 初始化登录态检查
+  // 本地免密模式：直接拉取版本号并进入工作台
   api('/api/v1/auth/me')
-    .then((me) => showApp(me.version))
-    .catch(() => showLogin());
+    .then((me) => showApp(me?.version))
+    .catch(() => showApp(''));
 })();

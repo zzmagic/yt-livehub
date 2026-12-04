@@ -107,8 +107,9 @@ type Service struct {
 	pool         *hubssh.Pool
 	agent        AgentAPI
 	deployer     *hubssh.Deployer
-	binaries     *hubssh.BinaryStore
-	pollInterval time.Duration
+	binaries      *hubssh.BinaryStore
+	thumbCacheDir string
+	pollInterval  time.Duration
 	logger       *slog.Logger
 
 	memMu          sync.RWMutex
@@ -155,6 +156,13 @@ func New(
 		deployProgress: make(map[string]string),
 		transfers:      make(map[string]*VideoTransfer),
 	}
+}
+
+// SetThumbCacheDir 设置视频预览截图的本地持久化缓存目录（默认为空表示不持久化）。
+func (s *Service) SetThumbCacheDir(dir string) {
+	s.memMu.Lock()
+	s.thumbCacheDir = dir
+	s.memMu.Unlock()
 }
 
 // RecoverStuckDeploys 在控制端启动时恢复上次异常中断卡在 deploying 的节点状态。
@@ -308,6 +316,7 @@ func (s *Service) DeleteNode(ctx context.Context, id string) error {
 	delete(s.nodeFailures, id)
 	delete(s.nodeAgentSHA, id)
 	s.memMu.Unlock()
+	s.deleteNodeThumbCache(id)
 	_ = s.store.AddEvent(ctx, "node", id, "node_deleted", "info", "删除 VPS 节点", "")
 	return nil
 }
@@ -588,6 +597,26 @@ func coreStreamParamsChanged(existing store.TaskSecret, in store.TaskInput) bool
 	if loop != existing.LoopEnabled || in.CopyCodec != existing.CopyCodec || readNative != existing.ReadNativeRate {
 		return true
 	}
+	maxDur := in.MaxDurationSec
+	if maxDur < 0 {
+		maxDur = 0
+	}
+	effType := in.SourceType
+	if effType == "" {
+		effType = existing.SourceType
+	}
+	effOffline := in.DouyinOfflineAction
+	if effOffline == "" {
+		effOffline = existing.DouyinOfflineAction
+	}
+	supportsMax := ((effType == protocol.SourceTypeLocalFile || effType == protocol.SourceTypePlaylist) && loop) ||
+		(effType == protocol.SourceTypeDouyin && (effOffline == protocol.OfflineActionReplay || effOffline == protocol.OfflineActionVideo))
+	if !supportsMax {
+		maxDur = 0
+	}
+	if maxDur != existing.MaxDurationSec {
+		return true
+	}
 	if existing.SourceType == protocol.SourceTypeDouyin {
 		if (in.DouyinQuality != "" && in.DouyinQuality != existing.DouyinQuality) ||
 			in.DouyinRecordEnabled != existing.DouyinRecordEnabled ||
@@ -697,7 +726,7 @@ func (s *Service) StartTask(ctx context.Context, id string) (TaskView, error) {
 	}
 
 	dyCfg, _ := s.store.GetDouyinSettingsSecrets(ctx)
-	spec := toTaskSpec(taskSec, dyCfg)
+	spec := toTaskSpec(taskSec, dyCfg, taskSec.MaxDurationSec)
 	agentSt, err := s.agent.StartTask(ctx, nodeSec, spec)
 	if err != nil {
 		// 下发失败则回滚 desired_state，避免巡检器无限盲目拉起无效任务。
@@ -707,7 +736,12 @@ func (s *Service) StartTask(ctx context.Context, id string) (TaskView, error) {
 		return TaskView{}, err
 	}
 
-	_ = s.store.UpdateTaskRuntime(ctx, id, agentSt.State, agentSt.ReconnectCount, agentSt.LastError, agentSt.StartedAt)
+	// 记录整场直播的启动时刻（口径 B：最大时长从整场开播起计算，不因中途重连重置）。
+	sessionStartedAt := time.Now().UTC()
+	if agentSt.StartedAt != nil {
+		sessionStartedAt = agentSt.StartedAt.UTC()
+	}
+	_ = s.store.UpdateTaskRuntime(ctx, id, agentSt.State, agentSt.ReconnectCount, agentSt.LastError, &sessionStartedAt)
 	s.setTaskLive(id, *agentSt)
 	_ = s.store.AddEvent(ctx, "task", id, "task_started", "info", fmt.Sprintf("已下发启动推流至节点 %s", nodeSec.Name), "")
 	return s.GetTask(ctx, id)
@@ -881,6 +915,35 @@ func (s *Service) reconcileNodeTasks(ctx context.Context, node store.NodeSecrets
 				continue
 			}
 
+			// 循环推流/垫播任务达到设定的最大播放时长自动停播：归档为 completed，避免被误拉起。
+			if dt.DesiredState == protocol.DesiredStateRunning && at.State == protocol.TaskStateIdle && at.Mode == "max_duration_stopped" {
+				note := at.LastError
+				if note == "" {
+					note = "已达到设定的最大播放时长，自动停止推流下播"
+				}
+				_ = s.store.MarkTaskCompleted(ctx, dt.ID, at.ReconnectCount, note)
+				s.clearTaskLive(dt.ID)
+				_ = s.store.AddEvent(ctx, "task", dt.ID, "task_max_duration_completed", "info",
+					fmt.Sprintf("任务 %s：%s（已归档为已完成）", dt.Name, note), "")
+				continue
+			}
+
+			// 控制端巡检兜底：若节点上仍跑着旧版 stream-agent 或超时未停，且整场已超过最大播放时长，由控制端主动停播并归档。
+			if dt.DesiredState == protocol.DesiredStateRunning && dt.MaxDurationSec > 0 && dt.StartedAt != nil &&
+				at.State.IsActive() && time.Since(*dt.StartedAt) >= time.Duration(dt.MaxDurationSec)*time.Second {
+				if stoppedSt, stopErr := s.agent.StopTask(ctx, node, dt.ID); stopErr == nil {
+					if stoppedSt != nil && stoppedSt.LatestRecordPath != "" && stoppedSt.LatestRecordPath != dt.LatestRecordPath {
+						_ = s.store.UpdateTaskLatestRecord(ctx, dt.ID, stoppedSt.LatestRecordPath)
+					}
+					note := "已达到设定的最大播放时长，自动停止推流下播"
+					_ = s.store.MarkTaskCompleted(ctx, dt.ID, at.ReconnectCount, note)
+					s.clearTaskLive(dt.ID)
+					_ = s.store.AddEvent(ctx, "task", dt.ID, "task_max_duration_completed", "info",
+						fmt.Sprintf("任务 %s：%s（已归档为已完成）", dt.Name, note), "")
+					continue
+				}
+			}
+
 			// 滞后停止对账：数据库期望 stopped，但 Agent 上仍活跃 -> 补发 stop。
 			if dt.DesiredState == protocol.DesiredStateStopped && at.State.IsActive() {
 				s.logger.Info("reconcile: stopping task desired stopped on livehub", "task_id", dt.ID, "node_id", node.ID)
@@ -899,9 +962,13 @@ func (s *Service) reconcileNodeTasks(ctx context.Context, node store.NodeSecrets
 				continue
 			}
 
-			// 仅当状态、重连次数或错误变化时写 SQLite 并记事件。
+			// 仅当状态、重连次数或错误变化时写 SQLite 并记事件；保留整场首次 started_at 不被中途重连冲掉。
 			if dt.RuntimeState != at.State || dt.ReconnectCount != at.ReconnectCount || dt.LastError != at.LastError {
-				_ = s.store.UpdateTaskRuntime(ctx, dt.ID, at.State, at.ReconnectCount, at.LastError, at.StartedAt)
+				keepStartedAt := dt.StartedAt
+				if keepStartedAt == nil {
+					keepStartedAt = at.StartedAt
+				}
+				_ = s.store.UpdateTaskRuntime(ctx, dt.ID, at.State, at.ReconnectCount, at.LastError, keepStartedAt)
 				s.recordRuntimeTransitionEvent(ctx, dt, at)
 			}
 			continue
@@ -913,17 +980,33 @@ func (s *Service) reconcileNodeTasks(ctx context.Context, node store.NodeSecrets
 		if dt.DesiredState == protocol.DesiredStateRunning {
 			// 若已处于熔断 error 状态，不自动反复拉起；否则开启了 auto_recover 且有推流码则自动恢复。
 			if dt.AutoRecover && dt.RuntimeState != protocol.TaskStateError && dt.StreamKey != "" {
+				remainingMaxSec := dt.MaxDurationSec
+				if dt.MaxDurationSec > 0 && dt.StartedAt != nil {
+					elapsed := int(time.Since(*dt.StartedAt).Seconds())
+					remainingMaxSec = dt.MaxDurationSec - elapsed
+					if remainingMaxSec <= 0 {
+						note := "已达到设定的最大播放时长，自动停止推流下播"
+						_ = s.store.MarkTaskCompleted(ctx, dt.ID, dt.ReconnectCount, note)
+						_ = s.store.AddEvent(ctx, "task", dt.ID, "task_max_duration_completed", "info",
+							fmt.Sprintf("任务 %s：节点恢复时已超过最大播放时长，已自动归档为已完成", dt.Name), "")
+						continue
+					}
+				}
 				s.logger.Info("reconcile: auto recovering missing running task", "task_id", dt.ID, "node_id", node.ID)
-				if started, err := s.agent.StartTask(ctx, node, toTaskSpec(dt, dyCfg)); err == nil {
-					_ = s.store.UpdateTaskRuntime(ctx, dt.ID, started.State, started.ReconnectCount, started.LastError, started.StartedAt)
+				if started, err := s.agent.StartTask(ctx, node, toTaskSpec(dt, dyCfg, remainingMaxSec)); err == nil {
+					keepStartedAt := dt.StartedAt
+					if keepStartedAt == nil {
+						keepStartedAt = started.StartedAt
+					}
+					_ = s.store.UpdateTaskRuntime(ctx, dt.ID, started.State, started.ReconnectCount, started.LastError, keepStartedAt)
 					s.setTaskLive(dt.ID, *started)
 					_ = s.store.AddEvent(ctx, "task", dt.ID, "reconcile_recovered", "info", "双向对账：检测到节点重启或任务丢失，已自动重新拉起推流", "")
 				} else {
-					_ = s.store.UpdateTaskRuntime(ctx, dt.ID, protocol.TaskStateError, dt.ReconnectCount, err.Error(), nil)
+					_ = s.store.UpdateTaskRuntime(ctx, dt.ID, protocol.TaskStateError, dt.ReconnectCount, err.Error(), dt.StartedAt)
 					_ = s.store.AddEvent(ctx, "task", dt.ID, "reconcile_recover_failed", "error", "自动恢复推流失败: "+err.Error(), "")
 				}
 			} else if dt.RuntimeState != protocol.TaskStateIdle && dt.RuntimeState != protocol.TaskStateError {
-				_ = s.store.UpdateTaskRuntime(ctx, dt.ID, protocol.TaskStateIdle, dt.ReconnectCount, "agent restarted without auto-recover", nil)
+				_ = s.store.UpdateTaskRuntime(ctx, dt.ID, protocol.TaskStateIdle, dt.ReconnectCount, "agent restarted without auto-recover", dt.StartedAt)
 			}
 		} else if dt.RuntimeState != protocol.TaskStateIdle && dt.RuntimeState != protocol.TaskStateError && dt.RuntimeState != protocol.TaskStateCompleted {
 			_ = s.store.UpdateTaskRuntime(ctx, dt.ID, protocol.TaskStateIdle, dt.ReconnectCount, dt.LastError, nil)
@@ -981,7 +1064,7 @@ func (s *Service) clearTaskLive(taskID string) {
 	s.memMu.Unlock()
 }
 
-func toTaskSpec(t store.TaskSecret, dyCfg store.DouyinSettingsSecrets) protocol.TaskSpec {
+func toTaskSpec(t store.TaskSecret, dyCfg store.DouyinSettingsSecrets, maxDurationSec int) protocol.TaskSpec {
 	spec := protocol.TaskSpec{
 		TaskID:                 t.ID,
 		SourceType:             t.SourceType,
@@ -989,6 +1072,7 @@ func toTaskSpec(t store.TaskSecret, dyCfg store.DouyinSettingsSecrets) protocol.
 		RTMPURL:                t.RTMPURL,
 		StreamKey:              t.StreamKey,
 		LoopEnabled:            t.LoopEnabled,
+		MaxDurationSec:         maxDurationSec,
 		CopyCodec:              t.CopyCodec,
 		ReadNativeRate:         t.ReadNativeRate,
 		ExtraArgs:              t.ExtraArgs,

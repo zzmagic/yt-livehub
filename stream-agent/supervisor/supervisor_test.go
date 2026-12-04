@@ -255,3 +255,54 @@ exit 1
 		t.Fatalf("unexpected last error: %q", st.LastError)
 	}
 }
+
+func TestSupervisorMaxDurationStopsCleanly(t *testing.T) {
+	// 持续推流任务设置 1 秒最大时长，到期后应自动停播并进入 max_duration_stopped，绝不重连。
+	mockFF := writeMockScript(t, `
+i=0
+while true; do
+  echo "out_time_us=$((i * 100000))"
+  echo "total_size=$((i * 1024))"
+  echo "bitrate=1800kbits/s"
+  echo "progress=continue"
+  i=$((i + 1))
+  sleep 0.1
+done
+`)
+	src := writeDummySource(t)
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	sup := NewTaskSupervisor("t-maxdur", Options{
+		FFmpegPath:       mockFF,
+		StableThreshold:  100 * time.Millisecond,
+		StallTimeout:     5 * time.Second,
+		WatchdogInterval: 50 * time.Millisecond,
+		StopGracePeriod:  500 * time.Millisecond,
+	}, logger)
+	defer sup.Stop()
+
+	_, err := sup.Start(protocol.TaskSpec{
+		TaskID:         "t-maxdur",
+		SourceType:     protocol.SourceTypeLocalFile,
+		SourcePath:     src,
+		RTMPURL:        protocol.DefaultYouTubeRTMPURL,
+		StreamKey:      "abcd-1234-5678-wxyz",
+		LoopEnabled:    true,
+		MaxDurationSec: 1,
+	})
+	if err != nil {
+		t.Fatalf("Start failed: %v", err)
+	}
+
+	waitUntil(t, 3*time.Second, func() bool {
+		st := sup.Status()
+		return st.State == protocol.TaskStateIdle && st.Mode == "max_duration_stopped"
+	}, "task stopped automatically on max duration")
+
+	st := sup.Status()
+	if st.ReconnectCount != 0 {
+		t.Fatalf("expected 0 reconnects on max duration stop, got %d", st.ReconnectCount)
+	}
+	if !strings.Contains(st.LastError, "最大播放时长") {
+		t.Fatalf("unexpected last_error: %q", st.LastError)
+	}
+}

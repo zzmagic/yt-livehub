@@ -3,7 +3,7 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
+	// "fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -53,18 +53,22 @@ func main() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	authMgr, generatedPW, err := api.NewAuthManager(ctx, st, cfg.AdminPassword)
-	if err != nil {
-		logger.Error("init auth manager failed", "error", err)
-		os.Exit(1)
-	}
-	if generatedPW != "" {
-		fmt.Println("============================================================")
-		fmt.Println("  yt-livehub 首次启动已生成管理员登录口令（仅本次显示）：")
-		fmt.Printf("  Admin Password: %s\n", generatedPW)
-		fmt.Println("  也可通过环境变量 LIVEHUB_ADMIN_PASSWORD 重置。")
-		fmt.Println("============================================================")
-	}
+	// 本地使用免密登录：已注释管理口令初始化与打印逻辑，如需公网部署可取消下方注释并恢复 api.Server.requireAuth。
+	var authMgr *api.AuthManager
+	/*
+		authMgr, generatedPW, err := api.NewAuthManager(ctx, st, cfg.AdminPassword)
+		if err != nil {
+			logger.Error("init auth manager failed", "error", err)
+			os.Exit(1)
+		}
+		if generatedPW != "" {
+			fmt.Println("============================================================")
+			fmt.Println("  yt-livehub 首次启动已生成管理员登录口令（仅本次显示）：")
+			fmt.Printf("  Admin Password: %s\n", generatedPW)
+			fmt.Println("  也可通过环境变量 LIVEHUB_ADMIN_PASSWORD 重置。")
+			fmt.Println("============================================================")
+		}
+	*/
 
 	binaries := hubssh.NewBinaryStore(cfg.AgentBinDir)
 	if missing := binaries.CheckReady(); len(missing) > 0 {
@@ -83,6 +87,7 @@ func main() {
 	agentClient := hubssh.NewAgentClient(sshPool)
 	deployer := hubssh.NewDeployer(sshPool, agentClient, binaries, cfg.FFmpegDownloadURL, logger)
 	svc := service.New(st, sshPool, agentClient, deployer, binaries, cfg.PollInterval, logger)
+	svc.SetThumbCacheDir(filepath.Join(cfg.DataDir, "thumbs"))
 	svc.RecoverStuckDeploys(ctx)
 
 	// 启动后台 5 秒双向状态巡检器。

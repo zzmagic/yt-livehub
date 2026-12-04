@@ -2,9 +2,14 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -55,6 +60,8 @@ func (s *Service) ListNodeVideos(ctx context.Context, nodeID string) (NodeVideos
 	if err != nil {
 		return NodeVideosResponse{}, err
 	}
+	// 顺带清理该节点本地缓存中远端已不存在的孤儿缩略图。
+	s.pruneNodeThumbCache(nodeID, files)
 
 	return NodeVideosResponse{
 		Dir:       hubssh.RemoteVideosDir,
@@ -76,8 +83,41 @@ func (s *Service) DeleteNodeVideo(ctx context.Context, nodeID, filename string) 
 	if err := s.pool.DeleteVideo(ctx, node, filename); err != nil {
 		return &ValidationError{Message: err.Error()}
 	}
+	s.deleteVideoThumbCache(nodeID, filename)
 	_ = s.store.AddEvent(ctx, "node", nodeID, "video_deleted", "info", fmt.Sprintf("已删除 VPS 视频素材 %s", filename), "")
 	return nil
+}
+
+// CaptureNodeVideoThumbnails 获取目标 VPS 视频的 4 张预览截图：默认优先读取本地缓存，不存在或 forceRefresh=true 时重新随机抽取并保存。
+func (s *Service) CaptureNodeVideoThumbnails(ctx context.Context, nodeID, filename string, forceRefresh bool) (hubssh.VideoPreview, error) {
+	clean, err := hubssh.SanitizeVideoFilename(filename)
+	if err != nil {
+		return hubssh.VideoPreview{}, &ValidationError{Message: err.Error()}
+	}
+	node, err := s.store.GetNodeWithSecrets(ctx, nodeID)
+	if err != nil {
+		return hubssh.VideoPreview{}, err
+	}
+
+	if !forceRefresh {
+		if cached, ok := s.loadVideoThumbCache(nodeID, clean); ok {
+			cached.Cached = true
+			return cached, nil
+		}
+	}
+
+	if s.pool == nil {
+		return hubssh.VideoPreview{}, errors.New("ssh pool not initialized")
+	}
+	capCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	preview, err := s.pool.CaptureVideoThumbnails(capCtx, node, clean, 4)
+	if err != nil {
+		return hubssh.VideoPreview{}, err
+	}
+	preview.Cached = false
+	s.saveVideoThumbCache(nodeID, clean, preview)
+	return preview, nil
 }
 
 // UploadNodeVideo 以零落盘流式方式将本地视频上传至目标 VPS，并实时更新传输进度供前端轮询。
@@ -129,6 +169,7 @@ func (s *Service) UploadNodeVideo(ctx context.Context, nodeID, transferID, filen
 		return final, upErr
 	}
 
+	s.deleteVideoThumbCache(nodeID, clean)
 	_ = s.store.AddEvent(ctx, "node", nodeID, "video_uploaded", "info", fmt.Sprintf("已上传视频 %s 到 %s (%.1f MB)", clean, remotePath, float64(final.TransferredBytes)/(1024*1024)), "")
 	return final, nil
 }
@@ -189,6 +230,7 @@ func (s *Service) StartNodeVideoDownload(ctx context.Context, nodeID, rawURL, fi
 			}
 			return
 		}
+		s.deleteVideoThumbCache(nodeID, clean)
 		_ = s.store.AddEvent(bgCtx, "node", nodeID, "video_downloaded", "info", fmt.Sprintf("VPS 已下载视频 %s 到 %s (%.1f MB)", clean, remotePath, float64(final.TransferredBytes)/(1024*1024)), "")
 	}()
 
@@ -287,6 +329,110 @@ func (s *Service) pruneOldTransfersLocked() {
 	for id, tr := range s.transfers {
 		if tr.Status != "running" && tr.UpdatedAt.Before(cutoff) {
 			delete(s.transfers, id)
+		}
+	}
+}
+
+func (s *Service) getThumbCacheDir() string {
+	s.memMu.RLock()
+	dir := s.thumbCacheDir
+	s.memMu.RUnlock()
+	return strings.TrimSpace(dir)
+}
+
+func thumbCacheKey(filename string) string {
+	sum := sha256.Sum256([]byte(filename))
+	return hex.EncodeToString(sum[:]) + ".json"
+}
+
+func (s *Service) videoThumbCachePath(nodeID, filename string) string {
+	base := s.getThumbCacheDir()
+	if base == "" || strings.TrimSpace(nodeID) == "" || strings.TrimSpace(filename) == "" {
+		return ""
+	}
+	return filepath.Join(base, nodeID, thumbCacheKey(filename))
+}
+
+func (s *Service) loadVideoThumbCache(nodeID, filename string) (hubssh.VideoPreview, bool) {
+	p := s.videoThumbCachePath(nodeID, filename)
+	if p == "" {
+		return hubssh.VideoPreview{}, false
+	}
+	data, err := os.ReadFile(p)
+	if err != nil {
+		return hubssh.VideoPreview{}, false
+	}
+	var preview hubssh.VideoPreview
+	if err := json.Unmarshal(data, &preview); err != nil || len(preview.Thumbnails) == 0 {
+		return hubssh.VideoPreview{}, false
+	}
+	if preview.Filename == "" {
+		preview.Filename = filename
+	}
+	return preview, true
+}
+
+func (s *Service) saveVideoThumbCache(nodeID, filename string, preview hubssh.VideoPreview) {
+	p := s.videoThumbCachePath(nodeID, filename)
+	if p == "" || len(preview.Thumbnails) == 0 {
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		return
+	}
+	toSave := preview
+	toSave.Cached = false
+	data, err := json.Marshal(toSave)
+	if err != nil {
+		return
+	}
+	tmp := p + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return
+	}
+	_ = os.Rename(tmp, p)
+}
+
+func (s *Service) deleteVideoThumbCache(nodeID, filename string) {
+	clean, err := hubssh.SanitizeVideoFilename(filename)
+	if err != nil {
+		return
+	}
+	p := s.videoThumbCachePath(nodeID, clean)
+	if p == "" {
+		return
+	}
+	_ = os.Remove(p)
+}
+
+func (s *Service) deleteNodeThumbCache(nodeID string) {
+	base := s.getThumbCacheDir()
+	if base == "" || strings.TrimSpace(nodeID) == "" {
+		return
+	}
+	_ = os.RemoveAll(filepath.Join(base, nodeID))
+}
+
+func (s *Service) pruneNodeThumbCache(nodeID string, activeFiles []hubssh.VideoFile) {
+	base := s.getThumbCacheDir()
+	if base == "" || strings.TrimSpace(nodeID) == "" {
+		return
+	}
+	nodeDir := filepath.Join(base, nodeID)
+	entries, err := os.ReadDir(nodeDir)
+	if err != nil || len(entries) == 0 {
+		return
+	}
+	keep := make(map[string]struct{}, len(activeFiles))
+	for _, f := range activeFiles {
+		keep[thumbCacheKey(f.Name)] = struct{}{}
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		if _, ok := keep[e.Name()]; !ok {
+			_ = os.Remove(filepath.Join(nodeDir, e.Name()))
 		}
 	}
 }

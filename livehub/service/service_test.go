@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	hubssh "yt-livehub/livehub/ssh"
 	"yt-livehub/livehub/store"
 	"yt-livehub/protocol"
 )
@@ -235,5 +236,91 @@ func TestServiceTaskGuardsAndBidirectionalReconcile(t *testing.T) {
 	revealed, err := svc.RevealTaskStreamKey(ctx, resEmpty.Task.ID)
 	if err != nil || revealed != "key-1111-2222-3333" {
 		t.Fatalf("RevealTaskStreamKey got %q err=%v", revealed, err)
+	}
+
+	// 6. 循环最大播放时长测试：未开启循环自动归零；开启循环后到时上报 max_duration_stopped 应自动归档为 completed。
+	nonLoopRes, err := svc.CreateTask(ctx, store.TaskInput{
+		Name:           "non-loop",
+		NodeID:         node.ID,
+		SourceType:     protocol.SourceTypeLocalFile,
+		SourcePath:     "/opt/v.mp4",
+		StreamKey:      "key-non-loop-9999",
+		LoopEnabled:    false,
+		MaxDurationSec: 3600,
+	})
+	if err != nil {
+		t.Fatalf("create non-loop task: %v", err)
+	}
+	if nonLoopRes.Task.MaxDurationSec != 0 {
+		t.Fatalf("expected max_duration_sec=0 when loop disabled, got %d", nonLoopRes.Task.MaxDurationSec)
+	}
+
+	loopRes, err := svc.CreateTask(ctx, store.TaskInput{
+		Name:           "loop-maxdur",
+		NodeID:         node.ID,
+		SourceType:     protocol.SourceTypeLocalFile,
+		SourcePath:     "/opt/v.mp4",
+		StreamKey:      "key-loop-max-8888",
+		LoopEnabled:    true,
+		MaxDurationSec: 7200,
+		AutoRecover:    true,
+	})
+	if err != nil {
+		t.Fatalf("create loop task: %v", err)
+	}
+	if loopRes.Task.MaxDurationSec != 7200 {
+		t.Fatalf("expected max_duration_sec=7200, got %d", loopRes.Task.MaxDurationSec)
+	}
+	if _, err := svc.StartTask(ctx, loopRes.Task.ID); err != nil {
+		t.Fatalf("start loop task: %v", err)
+	}
+	// 模拟 stream-agent 到时自动下播上报 max_duration_stopped。
+	ma.mu.Lock()
+	ma.tasks[loopRes.Task.ID] = protocol.TaskStatus{
+		TaskID:    loopRes.Task.ID,
+		State:     protocol.TaskStateIdle,
+		Mode:      "max_duration_stopped",
+		LastError: "已达到设定的最大播放时长（2小时），自动停止推流下播",
+		UpdatedAt: time.Now(),
+	}
+	ma.mu.Unlock()
+
+	svc.PollOnce(ctx)
+	doneTask, err := svc.GetTask(ctx, loopRes.Task.ID)
+	if err != nil {
+		t.Fatalf("get completed maxdur task: %v", err)
+	}
+	if doneTask.RuntimeState != protocol.TaskStateCompleted || doneTask.DesiredState != protocol.DesiredStateStopped {
+		t.Fatalf("expected auto-archived completed task on max_duration_stopped, got %+v", doneTask)
+	}
+
+	// 7. 视频预览截图本地缓存：写入后无需 SSH 即可直接命中读取，删除与孤儿清理应同步移除缓存文件。
+	svc.SetThumbCacheDir(filepath.Join(t.TempDir(), "thumbs"))
+	sample := hubssh.VideoPreview{
+		Filename:    "demo.mp4",
+		DurationSec: 90,
+		Thumbnails:  []hubssh.VideoThumbnail{{TimestampSec: 15, DataURL: "data:image/jpeg;base64,AAAA"}},
+	}
+	svc.saveVideoThumbCache(node.ID, "demo.mp4", sample)
+	svc.saveVideoThumbCache(node.ID, "orphan.mp4", sample)
+
+	gotPreview, err := svc.CaptureNodeVideoThumbnails(ctx, node.ID, "demo.mp4", false)
+	if err != nil || !gotPreview.Cached || len(gotPreview.Thumbnails) != 1 {
+		t.Fatalf("expected cached preview hit without ssh pool, got %+v err=%v", gotPreview, err)
+	}
+
+	// 模拟远端目录仅剩 demo.mp4 -> orphan.mp4 缓存应被自动清理。
+	svc.pruneNodeThumbCache(node.ID, []hubssh.VideoFile{{Name: "demo.mp4"}})
+	if _, ok := svc.loadVideoThumbCache(node.ID, "orphan.mp4"); ok {
+		t.Fatal("expected orphan thumbnail cache to be pruned")
+	}
+	if _, ok := svc.loadVideoThumbCache(node.ID, "demo.mp4"); !ok {
+		t.Fatal("expected active video thumbnail cache to be preserved")
+	}
+
+	// 单个删除应移除对应缓存。
+	svc.deleteVideoThumbCache(node.ID, "demo.mp4")
+	if _, ok := svc.loadVideoThumbCache(node.ID, "demo.mp4"); ok {
+		t.Fatal("expected deleted video thumbnail cache to be removed")
 	}
 }

@@ -8,7 +8,8 @@
 </head>
 <body class="min-h-screen bg-[#fafafa] text-[#171717] antialiased selection:bg-neutral-900 selection:text-white">
 
-  <!-- 登录视图 -->
+  <!-- 登录视图（本地工具默认免密已注释，如需公网部署可取消注释并恢复后端鉴权） -->
+  <!--
   <div id="login-view" class="bg-vercel-grid fixed inset-0 z-40 flex items-center justify-center p-6 hidden">
     <div class="w-full max-w-[400px] rounded-2xl border border-neutral-200/90 bg-white p-8 shadow-[0_12px_40px_-12px_rgba(0,0,0,0.08)]">
       <div class="mb-6 flex items-center gap-3">
@@ -38,6 +39,7 @@
       </p>
     </div>
   </div>
+  -->
 
   <!-- 工作台主界面 -->
   <div id="app-view" class="hidden min-h-screen flex-col">
@@ -76,9 +78,12 @@
             <span class="hidden sm:inline">刷新</span>
           </button>
 
+          <!-- 本地免密模式已注释退出按钮 -->
+          <!--
           <button id="logout-btn" type="button" class="rounded-lg px-2.5 py-1.5 text-xs font-medium text-neutral-500 transition hover:bg-neutral-100 hover:text-neutral-900">
             退出
           </button>
+          -->
         </div>
       </div>
 
@@ -292,9 +297,9 @@
                 <tr>
                   <th class="border-b border-neutral-200/80 px-5 py-3">文件名</th>
                   <th class="border-b border-neutral-200/80 px-4 py-3">VPS 路径</th>
-                  <th class="border-b border-neutral-200/80 px-4 py-3">大小</th>
-                  <th class="border-b border-neutral-200/80 px-4 py-3">更新时间</th>
-                  <th class="border-b border-neutral-200/80 px-5 py-3 text-right">操作</th>
+                  <th class="border-b border-neutral-200/80 px-4 py-3 whitespace-nowrap">大小</th>
+                  <th class="border-b border-neutral-200/80 px-4 py-3 whitespace-nowrap">更新时间</th>
+                  <th class="border-b border-neutral-200/80 px-5 py-3 text-right whitespace-nowrap">操作</th>
                 </tr>
               </thead>
               <tbody id="videos-tbody" class="divide-y divide-neutral-100 text-sm"></tbody>
@@ -632,6 +637,29 @@
           </label>
         </div>
 
+        <!-- 循环播放最大时长设置（仅在开启循环播放或抖音下播循环垫播时显示） -->
+        <div id="wrap-max-duration" class="space-y-2.5 rounded-xl border border-neutral-200/80 bg-neutral-50/70 p-4">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span class="text-xs font-semibold text-neutral-900">最大播放时长（到时间自动停止下播）</span>
+            <div class="flex flex-wrap items-center gap-1">
+              <button type="button" class="max-dur-preset rounded-md border border-neutral-200 bg-white px-2 py-0.5 text-[11px] font-medium text-neutral-600 transition hover:bg-neutral-100" data-max-dur-hours="0">不限</button>
+              <button type="button" class="max-dur-preset rounded-md border border-neutral-200 bg-white px-2 py-0.5 text-[11px] font-medium text-neutral-600 transition hover:bg-neutral-100" data-max-dur-hours="2">2h</button>
+              <button type="button" class="max-dur-preset rounded-md border border-neutral-200 bg-white px-2 py-0.5 text-[11px] font-medium text-neutral-600 transition hover:bg-neutral-100" data-max-dur-hours="4">4h</button>
+              <button type="button" class="max-dur-preset rounded-md border border-neutral-200 bg-white px-2 py-0.5 text-[11px] font-medium text-neutral-600 transition hover:bg-neutral-100" data-max-dur-hours="6">6h</button>
+              <button type="button" class="max-dur-preset rounded-md border border-neutral-200 bg-white px-2 py-0.5 text-[11px] font-medium text-neutral-600 transition hover:bg-neutral-100" data-max-dur-hours="8">8h</button>
+              <button type="button" class="max-dur-preset rounded-md border border-neutral-200 bg-white px-2 py-0.5 text-[11px] font-medium text-neutral-600 transition hover:bg-neutral-100" data-max-dur-hours="11">11h</button>
+            </div>
+          </div>
+          <div class="flex items-center gap-2">
+            <input id="task-max-duration-val" type="number" min="0" step="1" class="geist-input bg-white font-mono text-xs" placeholder="0 或留空表示不限制时长">
+            <select id="task-max-duration-unit" class="geist-input w-28 shrink-0 bg-white text-xs">
+              <option value="hours" selected>小时</option>
+              <option value="minutes">分钟</option>
+            </select>
+          </div>
+          <p id="task-max-duration-hint" class="text-[11px] text-neutral-500">从任务启动起累计计算，到时自动停止推流下播并归档（留空或填 0 表示不限）。</p>
+        </div>
+
         <details class="rounded-lg border border-neutral-200/80 bg-neutral-50/50 px-4 py-2.5 text-xs">
           <summary class="font-medium text-neutral-600 select-none">高级参数（附加 FFmpeg 参数）</summary>
           <div class="mt-3 pb-1">
@@ -746,6 +774,38 @@
         确认
       </button>
     </form>
+  </dialog>
+
+  <!-- 弹窗 6：视频素材随机截图预览 -->
+  <dialog id="video-preview-dialog" class="geist-dialog" closedby="any" aria-labelledby="video-preview-title">
+    <div class="flex items-start justify-between border-b border-neutral-200/80 px-6 py-5">
+      <div class="min-w-0 pr-4">
+        <h1 id="video-preview-title" class="truncate text-base font-semibold tracking-tight text-neutral-900">视频截图预览</h1>
+        <p id="video-preview-sub" class="mt-0.5 font-mono text-xs text-neutral-500">正在从目标 VPS 抽取随机关键帧...</p>
+      </div>
+      <button type="button" data-close-dialog="video-preview-dialog" class="rounded-lg p-1.5 text-neutral-400 transition hover:bg-neutral-100 hover:text-neutral-700" aria-label="关闭弹窗">
+        <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+    <div class="min-h-0 flex-1 overflow-y-auto px-6 py-5">
+      <div id="video-preview-status" class="rounded-xl border border-neutral-200 bg-neutral-50 px-4 py-10 text-center text-xs text-neutral-500">
+        正在通过 SSH 调用 VPS 端 FFmpeg 抽取随机截图...
+      </div>
+      <div id="video-preview-grid" class="hidden grid grid-cols-1 gap-3 sm:grid-cols-2"></div>
+    </div>
+    <div class="flex flex-wrap items-center justify-between gap-2.5 border-t border-neutral-200/80 bg-neutral-50/70 px-6 py-4">
+      <button id="btn-preview-delete" type="button" class="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2 text-xs font-medium text-red-600 transition hover:bg-red-100">
+        删除此视频
+      </button>
+      <div class="flex items-center gap-2">
+        <button id="btn-preview-reshuffle" type="button" class="rounded-lg border border-neutral-200 bg-white px-3.5 py-2 text-xs font-medium text-neutral-700 transition hover:bg-neutral-50">
+          换一批截图
+        </button>
+        <button type="button" data-close-dialog="video-preview-dialog" class="rounded-lg bg-neutral-900 px-4 py-2 text-xs font-medium text-white transition hover:bg-neutral-800">
+          关闭
+        </button>
+      </div>
+    </div>
   </dialog>
 
   <!-- Toast 通知栈 -->

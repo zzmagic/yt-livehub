@@ -44,3 +44,27 @@ func TestParseVideoListOutput(t *testing.T) {
 		t.Fatalf("unexpected disk usage: %+v", disk)
 	}
 }
+
+func TestRandomPreviewRatiosAndParseOutput(t *testing.T) {
+	ratios := randomPreviewRatios(4)
+	if len(ratios) != 4 {
+		t.Fatalf("expected 4 ratios, got %d", len(ratios))
+	}
+	for i, r := range ratios {
+		if r < 0.05 || r > 0.95 {
+			t.Fatalf("ratio[%d]=%f out of range [0.05, 0.95]", i, r)
+		}
+		if i > 0 && r < ratios[i-1] {
+			t.Fatalf("ratios not ordered: %+v", ratios)
+		}
+	}
+
+	raw := "__DURATION__\t125.50\n__THUMB__\t12\t/9j/AAAA\n__THUMB__\t68\t/9j/BBBB\n"
+	preview := parseVideoPreviewOutput("demo.mp4", raw)
+	if preview.Filename != "demo.mp4" || preview.DurationSec != 125.5 {
+		t.Fatalf("unexpected preview header: %+v", preview)
+	}
+	if len(preview.Thumbnails) != 2 || preview.Thumbnails[0].TimestampSec != 12 || preview.Thumbnails[0].DataURL != "data:image/jpeg;base64,/9j/AAAA" {
+		t.Fatalf("unexpected thumbnails: %+v", preview.Thumbnails)
+	}
+}

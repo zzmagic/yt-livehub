@@ -36,6 +36,7 @@ type TaskSpec struct {
 	RTMPURL        string     `json:"rtmp_url"`
 	StreamKey      string     `json:"stream_key"`
 	LoopEnabled    bool       `json:"loop_enabled"`
+	MaxDurationSec int        `json:"max_duration_sec,omitempty"`
 	CopyCodec      bool       `json:"copy_codec"`
 	ReadNativeRate bool       `json:"read_native_rate"`
 	ExtraArgs      []string   `json:"extra_args,omitempty"`
@@ -56,7 +57,7 @@ type TaskSpec struct {
 type TaskStatus struct {
 	TaskID           string     `json:"task_id"`
 	State            TaskState  `json:"state"`
-	Mode             string     `json:"mode,omitempty"` // "", "live", "fallback_replay", "fallback_video", "offline_stopped"
+	Mode             string     `json:"mode,omitempty"` // "", "live", "fallback_replay", "fallback_video", "offline_stopped", "max_duration_stopped"
 	PID              int        `json:"pid,omitempty"`
 	ReconnectCount   int        `json:"reconnect_count"`
 	BitrateKbps      float64    `json:"bitrate_kbps,omitempty"`

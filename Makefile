@@ -1,7 +1,7 @@
 .PHONY: build-css build-agent build-hub build run test clean
 
 HUB_VERSION ?= v0.1.0
-AGENT_VERSION ?= v0.3.0
+AGENT_VERSION ?= v0.3.1
 
 ## 使用 Tailwind CSS v4 编译前端样式到 livehub/api/web/style.css（零 node_modules 污染仓库）
 build-css:
