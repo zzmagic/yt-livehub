@@ -105,17 +105,27 @@ func main() {
 		logger.Warn("livehub is listening on all interfaces; place it behind an HTTPS reverse proxy in production", "addr", cfg.ListenAddr)
 	}
 
+	ln, err := net.Listen("tcp", cfg.ListenAddr)
+	if err != nil {
+		logger.Error("listen failed", "addr", cfg.ListenAddr, "error", err)
+		os.Exit(1)
+	}
+
 	go func() {
-		logger.Info("livehub listening", "url", accessURL, "addr", cfg.ListenAddr, "db", dbPath, "version", protocol.HubVersion)
-		if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if err := httpSrv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			logger.Error("http server error", "error", err)
 			os.Exit(1)
 		}
 	}()
 
+	restoreTTY, hotkeyEnabled := startOpenShortcut(ctx, accessURL, logger)
+	defer restoreTTY()
+	printStartupBanner(accessURL, protocol.HubVersion, hotkeyEnabled)
+
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 	sig := <-sigCh
+	restoreTTY()
 	logger.Info("shutting down livehub", "signal", sig.String())
 
 	cancel()
