@@ -11,10 +11,16 @@ import (
 )
 
 const (
-	ttyReset = "\x1b[0m"
-	ttyBold  = "\x1b[1m"
-	ttyDim   = "\x1b[90m"
-	ttyCyan  = "\x1b[36m"
+	ttyReset     = "\x1b[0m"
+	ttyBold      = "\x1b[1m"
+	ttyUnderline = "\x1b[4m"
+	ttyDim       = "\x1b[90m"
+	ttyRedBold   = "\x1b[1;31m"
+	ttyGreen     = "\x1b[1;32m"
+	ttyYellow    = "\x1b[1;33m"
+	ttyCyan      = "\x1b[36m"
+	ttyCyanBold  = "\x1b[1;36m"
+	ttyVerBadge  = "\x1b[1;30;46m"
 )
 
 func isInteractiveTTY(f *os.File) bool {
@@ -32,22 +38,37 @@ func useBannerColor() bool {
 	return os.Getenv("NO_COLOR") == "" && isInteractiveTTY(os.Stdout)
 }
 
-// printStartupBanner 在服务监听成功后输出清晰的多行启动信息，避免单行冗余字段。
+// printStartupBanner 在服务监听成功后输出清晰精致的多行启动头。
 func printStartupBanner(accessURL, version string, hotkeyEnabled bool) {
 	color := useBannerColor()
 	var b strings.Builder
 	b.WriteByte('\n')
 	if color {
-		fmt.Fprintf(&b, "  %syt-livehub%s %s%s%s\n", ttyBold, ttyReset, ttyDim, version, ttyReset)
-		fmt.Fprintf(&b, "  %s访问地址%s  %s%s%s\n", ttyDim, ttyReset, ttyCyan, accessURL, ttyReset)
+		fmt.Fprintf(&b, "  %s▶%s %sYT-LiveHub%s  %s %s %s\n",
+			ttyRedBold, ttyReset,
+			ttyBold, ttyReset,
+			ttyVerBadge, version, ttyReset,
+		)
+		fmt.Fprintf(&b, "  %s──────────────────────────────────────────%s\n", ttyDim, ttyReset)
+		fmt.Fprintf(&b, "  %s➜%s  %s访问地址%s  %s%s%s%s\n",
+			ttyGreen, ttyReset,
+			ttyBold, ttyReset,
+			ttyUnderline, ttyCyanBold, accessURL, ttyReset,
+		)
 		if hotkeyEnabled {
-			fmt.Fprintf(&b, "  %s快捷键%s    按 %so%s 在默认浏览器打开，按 %sCtrl+C%s 退出\n", ttyDim, ttyReset, ttyBold, ttyReset, ttyBold, ttyReset)
+			fmt.Fprintf(&b, "  %s➜%s  %s快捷操作%s  按 %s o %s 打开默认浏览器 · %sCtrl+C%s 退出\n",
+				ttyGreen, ttyReset,
+				ttyBold, ttyReset,
+				ttyYellow, ttyReset,
+				ttyBold, ttyReset,
+			)
 		}
 	} else {
-		fmt.Fprintf(&b, "  yt-livehub %s\n", version)
-		fmt.Fprintf(&b, "  访问地址  %s\n", accessURL)
+		fmt.Fprintf(&b, "  ▶ YT-LiveHub  [%s]\n", version)
+		fmt.Fprintf(&b, "  ──────────────────────────────────────────\n")
+		fmt.Fprintf(&b, "  ➜  访问地址  %s\n", accessURL)
 		if hotkeyEnabled {
-			fmt.Fprintf(&b, "  快捷键    按 o 在默认浏览器打开，按 Ctrl+C 退出\n")
+			fmt.Fprintf(&b, "  ➜  快捷操作  按 o 打开默认浏览器 · Ctrl+C 退出\n")
 		}
 	}
 	b.WriteByte('\n')

@@ -76,7 +76,7 @@ func main() {
 			"agent_bin_dir", binaries.Dir(),
 			"missing", missing)
 	} else {
-		logger.Info("deployment binaries ready", "agent_bin_dir", binaries.Dir())
+		logger.Debug("deployment binaries ready", "agent_bin_dir", binaries.Dir())
 	}
 
 	sshPool := hubssh.NewPool(logger, func(cbCtx context.Context, nodeID, fp string) error {

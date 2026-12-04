@@ -47,9 +47,10 @@ type NodeView struct {
 	ActiveTasks       int                   `json:"active_tasks"`
 	Metrics           *protocol.HostMetrics `json:"metrics,omitempty"`
 	DeployProgress    string                `json:"deploy_progress,omitempty"`
-	AgentSHA256       string                `json:"agent_sha256,omitempty"`
-	LatestAgentSHA256 string                `json:"latest_agent_sha256,omitempty"`
-	UpdateAvailable   bool                  `json:"update_available"`
+	AgentSHA256        string                `json:"agent_sha256,omitempty"`
+	LatestAgentSHA256  string                `json:"latest_agent_sha256,omitempty"`
+	LatestAgentVersion string                `json:"latest_agent_version,omitempty"`
+	UpdateAvailable    bool                  `json:"update_available"`
 }
 
 // TaskLiveMetrics 仅保存在内存中的高频实时推流指标（不每 5 秒写 SQLite）。
@@ -223,9 +224,10 @@ func (s *Service) ListNodes(ctx context.Context) ([]NodeView, error) {
 	if err != nil {
 		return nil, err
 	}
-	latestSHA := ""
+	latestSHA, latestVer := "", ""
 	if s.binaries != nil {
 		latestSHA = s.binaries.CurrentAgentSHA256()
+		latestVer = s.binaries.CurrentAgentVersion()
 	}
 
 	s.memMu.RLock()
@@ -233,7 +235,7 @@ func (s *Service) ListNodes(ctx context.Context) ([]NodeView, error) {
 
 	views := make([]NodeView, 0, len(nodes))
 	for _, n := range nodes {
-		views = append(views, s.buildNodeViewLocked(n, latestSHA))
+		views = append(views, s.buildNodeViewLocked(n, latestSHA, latestVer))
 	}
 	return views, nil
 }
@@ -244,24 +246,26 @@ func (s *Service) GetNode(ctx context.Context, id string) (NodeView, error) {
 	if err != nil {
 		return NodeView{}, err
 	}
-	latestSHA := ""
+	latestSHA, latestVer := "", ""
 	if s.binaries != nil {
 		latestSHA = s.binaries.CurrentAgentSHA256()
+		latestVer = s.binaries.CurrentAgentVersion()
 	}
 	s.memMu.RLock()
 	defer s.memMu.RUnlock()
-	return s.buildNodeViewLocked(n, latestSHA), nil
+	return s.buildNodeViewLocked(n, latestSHA, latestVer), nil
 }
 
-func (s *Service) buildNodeViewLocked(n store.Node, latestSHA string) NodeView {
+func (s *Service) buildNodeViewLocked(n store.Node, latestSHA, latestVer string) NodeView {
 	remoteSHA := s.nodeAgentSHA[n.ID]
 	v := NodeView{
-		Node:              n,
-		ActiveTasks:       s.nodeActive[n.ID],
-		DeployProgress:    s.deployProgress[n.ID],
-		AgentSHA256:       remoteSHA,
-		LatestAgentSHA256: latestSHA,
-		UpdateAvailable:   n.Status == protocol.NodeStatusOnline && latestSHA != "" && remoteSHA != latestSHA,
+		Node:               n,
+		ActiveTasks:        s.nodeActive[n.ID],
+		DeployProgress:     s.deployProgress[n.ID],
+		AgentSHA256:        remoteSHA,
+		LatestAgentSHA256:  latestSHA,
+		LatestAgentVersion: latestVer,
+		UpdateAvailable:    n.Status == protocol.NodeStatusOnline && latestSHA != "" && remoteSHA != latestSHA,
 	}
 	if m, ok := s.nodeMetrics[n.ID]; ok {
 		mc := m

@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
+	"debug/buildinfo"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -70,6 +71,7 @@ type cachedHash struct {
 	size    int64
 	modTime time.Time
 	sha256  string
+	version string
 }
 
 // BinaryStore 读取并懒缓存本地 agent_bin_dir 中二进制文件的 SHA-256。
@@ -113,6 +115,45 @@ func (b *BinaryStore) CurrentAgentSHA256() string {
 	return sum
 }
 
+// CurrentAgentVersion 返回本机待部署的 stream-agent 二进制版本号（优先从编译信息读取，未找到时回退 protocol.AgentVersion）。
+func (b *BinaryStore) CurrentAgentVersion() string {
+	path, _, _, err := b.fileAndHash("stream-agent")
+	if err != nil {
+		return ""
+	}
+	b.mu.Lock()
+	ver := b.cache[path].version
+	b.mu.Unlock()
+	if ver == "" {
+		return protocol.AgentVersion
+	}
+	return ver
+}
+
+func extractAgentVersionFromBinary(path string) string {
+	bi, err := buildinfo.ReadFile(path)
+	if err != nil || bi == nil {
+		return protocol.AgentVersion
+	}
+	for _, s := range bi.Settings {
+		if s.Key != "-ldflags" {
+			continue
+		}
+		const prefix = "yt-livehub/protocol.AgentVersion="
+		if idx := strings.Index(s.Value, prefix); idx >= 0 {
+			rest := s.Value[idx+len(prefix):]
+			fields := strings.Fields(rest)
+			if len(fields) > 0 {
+				v := strings.Trim(fields[0], `"'`)
+				if v != "" {
+					return v
+				}
+			}
+		}
+	}
+	return protocol.AgentVersion
+}
+
 func (b *BinaryStore) fileAndHash(name string) (path, hash string, size int64, err error) {
 	path = filepath.Join(b.dir, name)
 	info, err := os.Stat(path)
@@ -141,9 +182,10 @@ func (b *BinaryStore) fileAndHash(name string) (path, hash string, size int64, e
 		return "", "", 0, err
 	}
 	sum := hex.EncodeToString(h.Sum(nil))
+	ver := extractAgentVersionFromBinary(path)
 
 	b.mu.Lock()
-	b.cache[path] = cachedHash{size: info.Size(), modTime: info.ModTime(), sha256: sum}
+	b.cache[path] = cachedHash{size: info.Size(), modTime: info.ModTime(), sha256: sum, version: ver}
 	b.mu.Unlock()
 	return path, sum, info.Size(), nil
 }
